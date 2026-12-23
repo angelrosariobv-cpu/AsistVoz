@@ -12,6 +12,13 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 - **Compatibilidad:** si una versión anterior guardó un comando con la acción `LLAMAR_WHATSAPP`, al cargarlo se trata automáticamente como `ABRIR_CHAT_WHATSAPP` sin borrarlo ni producir errores.
 - **Selector de contactos:** en el diálogo de comando, para `LLAMAR_CONTACTO` y `ABRIR_CHAT_WHATSAPP` se mantiene el campo manual y se añade el botón **Elegir contacto**. Abre el selector nativo de teléfonos (`ACTION_PICK` sobre `CommonDataKinds.Phone.CONTENT_URI`), limpia espacios/guiones del número, lo rellena y muestra el nombre del contacto elegido.
 - **Selector de aplicaciones:** para `ABRIR_APP` se mantiene el campo de `packageName` y se añade **Elegir aplicación**, que abre un diálogo con búsqueda y la lista alfabética de apps con `MAIN`/`LAUNCHER` (icono, nombre y `packageName`). Al tocar una app se rellena el paquete automáticamente. La visibilidad en Android 11+ se apoya en `<queries>` con el intent `MAIN`/`LAUNCHER`.
+- **Controles de sistema, audio, música, temporizador y mensajes (v1.0.7):**
+  - `BLOQUEAR_PANTALLA` y `MENU_APAGADO` mediante `AsistVozAccessibilityService` (`GLOBAL_ACTION_LOCK_SCREEN` y `GLOBAL_ACTION_POWER_DIALOG`). Si el servicio no está activo, se muestra un aviso y se abren los ajustes de Accesibilidad. En la pantalla principal aparece el botón **Activar accesibilidad** mientras no esté habilitado.
+  - `MODO_SILENCIO`, `MODO_VIBRAR`, `MODO_NORMAL`, `SUBIR_VOLUMEN` y `BAJAR_VOLUMEN` con `AudioManager`. El modo silencio comprueba el acceso a «No molestar» y redirige a sus ajustes si falta.
+  - `MUSICA_ANTERIOR`, `MUSICA_PLAY_PAUSA` y `MUSICA_SIGUIENTE` con `dispatchMediaKeyEvent` (`ACTION_DOWN` + `ACTION_UP`).
+  - `TEMPORIZADOR` (segundos en `valor`) y `ALARMA` (`HH:mm` en `valor`) con `AlarmClock.ACTION_SET_TIMER` / `ACTION_SET_ALARM` y `EXTRA_SKIP_UI = true`.
+  - `MENSAJE_WHATSAPP` con `valor` en formato `numero|mensaje`, abriendo `https://api.whatsapp.com/send?phone=...&text=...`; el editor muestra el selector de contacto y el campo opcional **Mensaje preescrito**.
+  - El selector de acciones del editor está agrupado por categorías (Llamadas y WhatsApp, Linterna, Apps y multimedia, Sonido y música, Temporizador y alarma, Sistema y pantalla).
 - Extracción del modelo Vosk desde `assets/model-es` a `filesDir/model-es` en el primer arranque, con estado de carga en pantalla.
 - Comandos personalizados guardados con `SharedPreferences` + JSON (sin base de datos ni kapt/KSP).
 - **Diccionario global de jerga / alias fonéticos** (`SharedPreferences` + JSON):
@@ -71,7 +78,10 @@ El workflow restaura `keystore/asistvoz.keystore` y pasa las credenciales como p
 - `POST_NOTIFICATIONS` (Android 13+): notificación del servicio.
 - `FOREGROUND_SERVICE` y `FOREGROUND_SERVICE_MICROPHONE`: servicio en primer plano con micrófono (Android 14).
 - `CALL_PHONE`: realizar llamadas normales; si se deniega, el comando abre el marcador.
+- `com.android.alarm.permission.SET_ALARM`: crear temporizadores y alarmas rápidas con la app de reloj del sistema.
+- `ACCESS_NOTIFICATION_POLICY`: declarar acceso a «No molestar» para poder activar el modo silencio (el usuario lo concede en los ajustes que abre la app).
 - `SYSTEM_ALERT_WINDOW`: permiso declarado para mostrar avisos y abrir WhatsApp desde el servicio en segundo plano en fabricantes restrictivos (HyperOS/MIUI).
+- Servicio `AsistVozAccessibilityService` con `BIND_ACCESSIBILITY_SERVICE`: solo ejecuta acciones globales (bloquear pantalla y menú de apagado) sin leer el contenido de la pantalla. Se activa manualmente en Accesibilidad; en Android 13+ los APK instalados fuera de Play Store pueden requerir permitir «Ajustes restringidos».
 - `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`: botón «Optimizar batería» para evitar que Android cierre el servicio.
 - `INTERNET` y `REQUEST_INSTALL_PACKAGES`: autoactualización desde GitHub Releases.
 - `CAMERA` no es necesario: el flash se controla con `CameraManager.setTorchMode` y se manejan las excepciones si no hay flash o la cámara está ocupada.

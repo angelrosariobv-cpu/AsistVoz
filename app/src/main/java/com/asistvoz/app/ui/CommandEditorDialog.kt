@@ -67,6 +67,7 @@ import com.asistvoz.app.data.VoiceCommand
 import java.util.UUID
 
 private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
 
 @Composable
 fun CommandEditorDialog(
@@ -76,14 +77,29 @@ fun CommandEditorDialog(
     onRequestCallPermission: () -> Unit
 ) {
     val context = LocalContext.current
+    val initialAction = command?.action ?: ActionType.LINTERNA_ON
+    val initialRawValue = command?.value.orEmpty()
+    val initialIsWhatsAppMessage = initialAction == ActionType.MENSAJE_WHATSAPP
+
     var phrasesText by remember(command?.id) {
         mutableStateOf(command?.phrases?.joinToString(", ").orEmpty())
     }
     var action by remember(command?.id) {
-        mutableStateOf(command?.action ?: ActionType.LINTERNA_ON)
+        mutableStateOf(initialAction)
     }
     var value by remember(command?.id) {
-        mutableStateOf(command?.value.orEmpty())
+        mutableStateOf(
+            if (initialIsWhatsAppMessage) {
+                initialRawValue.substringBefore('|')
+            } else {
+                initialRawValue
+            }
+        )
+    }
+    var whatsAppMessage by remember(command?.id) {
+        mutableStateOf(
+            if (initialIsWhatsAppMessage) initialRawValue.substringAfter('|', "") else ""
+        )
     }
     var phrasesError by remember(command?.id) { mutableStateOf<String?>(null) }
     var valueError by remember(command?.id) { mutableStateOf<String?>(null) }
@@ -150,31 +166,71 @@ fun CommandEditorDialog(
             return
         }
 
-        val finalValue: String
-        when (action) {
-            ActionType.LINTERNA_ON, ActionType.LINTERNA_OFF -> finalValue = ""
-            ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP -> {
-                finalValue = value.trim()
-                if (finalValue.none { it.isDigit() }) {
+        val finalValue: String = when (action) {
+            ActionType.LINTERNA_ON,
+            ActionType.LINTERNA_OFF,
+            ActionType.BLOQUEAR_PANTALLA,
+            ActionType.MENU_APAGADO,
+            ActionType.MODO_SILENCIO,
+            ActionType.MODO_VIBRAR,
+            ActionType.MODO_NORMAL,
+            ActionType.SUBIR_VOLUMEN,
+            ActionType.BAJAR_VOLUMEN,
+            ActionType.MUSICA_ANTERIOR,
+            ActionType.MUSICA_PLAY_PAUSA,
+            ActionType.MUSICA_SIGUIENTE -> ""
+
+            ActionType.LLAMAR_CONTACTO,
+            ActionType.ABRIR_CHAT_WHATSAPP,
+            ActionType.MENSAJE_WHATSAPP -> {
+                val phone = value.trim()
+                if (phone.none { it.isDigit() }) {
                     valueError = "Escribe un número de teléfono válido."
                     return
+                }
+                if (action == ActionType.MENSAJE_WHATSAPP && whatsAppMessage.isNotBlank()) {
+                    "$phone|${whatsAppMessage.trim()}"
+                } else {
+                    phone
                 }
             }
 
             ActionType.ABRIR_APP -> {
-                finalValue = value.trim()
-                if (!PACKAGE_NAME_REGEX.matches(finalValue)) {
+                val packageName = value.trim()
+                if (!PACKAGE_NAME_REGEX.matches(packageName)) {
                     valueError = "Escribe un packageName válido (por ejemplo, com.whatsapp)."
                     return
                 }
+                packageName
             }
 
             ActionType.REPRODUCIR_AUDIO -> {
-                finalValue = value.trim()
-                if (finalValue.isEmpty()) {
+                val uri = value.trim()
+                if (uri.isEmpty()) {
                     valueError = "Elige un archivo de audio de tu teléfono."
                     return
                 }
+                uri
+            }
+
+            ActionType.TEMPORIZADOR -> {
+                val seconds = value.trim().toIntOrNull()
+                if (seconds == null || seconds <= 0) {
+                    valueError = "Escribe los segundos (ej. 600 = 10 min)."
+                    return
+                }
+                seconds.toString()
+            }
+
+            ActionType.ALARMA -> {
+                val match = ALARM_TIME_REGEX.matchEntire(value.trim())
+                if (match == null) {
+                    valueError = "Escribe la hora en formato HH:mm (ej. 07:00)."
+                    return
+                }
+                val hour = match.groupValues[1].toInt().toString().padStart(2, '0')
+                val minute = match.groupValues[2].toInt().toString().padStart(2, '0')
+                "$hour:$minute"
             }
         }
 
@@ -300,48 +356,76 @@ fun CommandEditorDialog(
                             expanded = actionMenuExpanded,
                             onDismissRequest = { actionMenuExpanded = false }
                         ) {
-                            ActionType.entries.forEach { option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = actionTitle(option),
-                                                style = MaterialTheme.typography.bodyLarge
-                                            )
-                                            Text(
-                                                text = actionShortHint(option),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = actionIcon(option),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
+                            ActionCategory.entries.forEach { category ->
+                                val options = ActionType.entries.filter {
+                                    actionCategory(it) == category
+                                }
+                                if (options.isNotEmpty()) {
+                                    Text(
+                                        text = category.label,
+                                        modifier = Modifier.padding(
+                                            start = 16.dp,
+                                            end = 16.dp,
+                                            top = 10.dp,
+                                            bottom = 4.dp
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    options.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = actionTitle(option),
+                                                        style = MaterialTheme.typography.bodyLarge
+                                                    )
+                                                    Text(
+                                                        text = actionShortHint(option),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = actionIcon(option),
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            },
+                                            onClick = {
+                                                if (option != action) {
+                                                    action = option
+                                                    val originalValue =
+                                                        if (command != null && command.action == option) {
+                                                            command.value
+                                                        } else {
+                                                            ""
+                                                        }
+                                                    if (option == ActionType.MENSAJE_WHATSAPP) {
+                                                        value = originalValue.substringBefore('|')
+                                                        whatsAppMessage =
+                                                            originalValue.substringAfter('|', "")
+                                                    } else {
+                                                        value = originalValue
+                                                        whatsAppMessage = ""
+                                                    }
+                                                    valueError = null
+                                                    pickedContactName = null
+                                                    pickedContactError = null
+                                                    pickedAppLabel = null
+                                                    when (option) {
+                                                        ActionType.LLAMAR_CONTACTO ->
+                                                            onRequestCallPermission()
+                                                        else -> Unit
+                                                    }
+                                                }
+                                                actionMenuExpanded = false
+                                            }
                                         )
-                                    },
-                                    onClick = {
-                                        if (option != action) {
-                                            action = option
-                                            value = if (command != null && command.action == option) {
-                                                command.value
-                                            } else {
-                                                ""
-                                            }
-                                            valueError = null
-                                            pickedContactName = null
-                                            pickedContactError = null
-                                            pickedAppLabel = null
-                                            when (option) {
-                                                ActionType.LLAMAR_CONTACTO -> onRequestCallPermission()
-                                                else -> Unit
-                                            }
-                                        }
-                                        actionMenuExpanded = false
                                     }
-                                )
+                                }
                             }
                         }
                     }
@@ -358,8 +442,39 @@ fun CommandEditorDialog(
                             )
                         }
 
-                        ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP -> {
+                        ActionType.BLOQUEAR_PANTALLA, ActionType.MENU_APAGADO -> {
+                            Text(
+                                text = "Requiere el servicio de accesibilidad de AsistVoz. Si aún no está activo, la app te llevará a los ajustes de Accesibilidad.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        ActionType.MODO_SILENCIO -> {
+                            Text(
+                                text = "Puede pedirte acceso a «No molestar» la primera vez. No necesita más datos.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        ActionType.MODO_VIBRAR,
+                        ActionType.MODO_NORMAL,
+                        ActionType.SUBIR_VOLUMEN,
+                        ActionType.BAJAR_VOLUMEN,
+                        ActionType.MUSICA_ANTERIOR,
+                        ActionType.MUSICA_PLAY_PAUSA,
+                        ActionType.MUSICA_SIGUIENTE -> {
+                            Text(
+                                text = "Esta acción no necesita más datos: solo di la frase para ejecutarla.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP, ActionType.MENSAJE_WHATSAPP -> {
                             val isWhatsAppChat = action == ActionType.ABRIR_CHAT_WHATSAPP
+                            val isWhatsAppMessage = action == ActionType.MENSAJE_WHATSAPP
                             OutlinedTextField(
                                 value = value,
                                 onValueChange = {
@@ -377,10 +492,13 @@ fun CommandEditorDialog(
                                 supportingText = {
                                     Text(
                                         valueError
-                                            ?: if (isWhatsAppChat) {
-                                                "Abrirá el chat de WhatsApp del número. Conserva el código de país si lo incluye; si no, usa 507."
-                                            } else {
-                                                "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
+                                            ?: when {
+                                                isWhatsAppMessage ->
+                                                    "Abrirá el chat de WhatsApp con este número y el mensaje preescrito (opcional)."
+                                                isWhatsAppChat ->
+                                                    "Abrirá el chat de WhatsApp del número. Conserva el código de país si lo incluye; si no, usa 507."
+                                                else ->
+                                                    "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
                                             }
                                     )
                                 },
@@ -453,6 +571,60 @@ fun CommandEditorDialog(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
+
+                            if (isWhatsAppMessage) {
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = whatsAppMessage,
+                                    onValueChange = { whatsAppMessage = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Mensaje preescrito (opcional)") },
+                                    placeholder = { Text("ya voy llegando") },
+                                    supportingText = {
+                                        Text("Se abrirá WhatsApp con este texto listo para enviar.")
+                                    },
+                                    minLines = 1,
+                                    maxLines = 3
+                                )
+                            }
+                        }
+
+                        ActionType.TEMPORIZADOR -> {
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = {
+                                    value = it
+                                    valueError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Duración") },
+                                placeholder = { Text("600") },
+                                supportingText = {
+                                    Text(valueError ?: "Segundos (ej. 600 = 10 min)")
+                                },
+                                isError = valueError != null,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            )
+                        }
+
+                        ActionType.ALARMA -> {
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = {
+                                    value = it
+                                    valueError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Hora de la alarma") },
+                                placeholder = { Text("07:00") },
+                                supportingText = {
+                                    Text(valueError ?: "Hora HH:mm (ej. 07:00)")
+                                },
+                                isError = valueError != null,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text)
+                            )
                         }
 
                         ActionType.ABRIR_APP -> {

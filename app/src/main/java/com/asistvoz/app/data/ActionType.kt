@@ -2,10 +2,34 @@ package com.asistvoz.app.data
 
 /** Acciones que puede ejecutar un comando de voz. */
 enum class ActionType(val title: String, val description: String) {
-    LINTERNA_ON("Encender linterna", "Enciende el flash de la cámara"),
-    LINTERNA_OFF("Apagar linterna", "Apaga el flash de la cámara"),
+    // Llamadas y WhatsApp
     LLAMAR_CONTACTO("Llamar a un contacto", "Marca un número de teléfono guardado"),
     ABRIR_CHAT_WHATSAPP("Abrir contacto (WhatsApp)", "Abre el chat de WhatsApp con el número guardado"),
+    MENSAJE_WHATSAPP("Mensaje rápido (WhatsApp)", "Abre WhatsApp con un mensaje preescrito"),
+
+    // Linterna
+    LINTERNA_ON("Encender linterna", "Enciende el flash de la cámara"),
+    LINTERNA_OFF("Apagar linterna", "Apaga el flash de la cámara"),
+
+    // Apps y multimedia
     ABRIR_APP("Abrir una aplicación", "Abre una app instalada por su nombre de paquete"),
-    REPRODUCIR_AUDIO("Reproducir audio", "Reproduce un archivo de audio local (MP3, WAV…)")
+    REPRODUCIR_AUDIO("Reproducir audio", "Reproduce un archivo de audio local (MP3, WAV…)"),
+
+    // Sonido y música
+    MODO_SILENCIO("Modo silencio", "Silencia el teléfono (requiere acceso a No molestar)"),
+    MODO_VIBRAR("Modo vibración", "Pone el teléfono en modo vibración"),
+    MODO_NORMAL("Modo normal", "Restaura el timbre normal"),
+    SUBIR_VOLUMEN("Subir volumen", "Sube el volumen de música o multimedia"),
+    BAJAR_VOLUMEN("Bajar volumen", "Baja el volumen de música o multimedia"),
+    MUSICA_ANTERIOR("Canción anterior", "Salta a la canción anterior"),
+    MUSICA_PLAY_PAUSA("Reproducir / pausar música", "Alterna entre reproducir y pausar"),
+    MUSICA_SIGUIENTE("Siguiente canción", "Salta a la siguiente canción"),
+
+    // Temporizador y alarma
+    TEMPORIZADOR("Temporizador", "Inicia un temporizador en segundos"),
+    ALARMA("Alarma", "Programa una alarma a la hora indicada"),
+
+    // Sistema y pantalla
+    BLOQUEAR_PANTALLA("Bloquear pantalla", "Bloquea la pantalla (requiere accesibilidad)"),
+    MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar")
 }

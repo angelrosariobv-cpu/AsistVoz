@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -105,6 +106,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val slangEntries by viewModel.slangEntries.collectAsStateWithLifecycle()
     val aliasCaptureState by viewModel.aliasCaptureState.collectAsStateWithLifecycle()
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
+    val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -388,6 +390,12 @@ fun MainScreen(viewModel: MainViewModel) {
                 if (!ignoringBattery) {
                     item {
                         BatteryOptimizationCard(onOptimize = { viewModel.requestIgnoreBatteryOptimizations() })
+                    }
+                }
+
+                if (!accessibilityEnabled) {
+                    item {
+                        AccessibilityCard(onEnable = { viewModel.openAccessibilitySettings() })
                     }
                 }
 
@@ -895,6 +903,48 @@ private fun BatteryOptimizationCard(onOptimize: () -> Unit) {
                 )
             ) {
                 Text("Optimizar batería")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccessibilityCard(onEnable: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Controles de sistema",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Activa Accesibilidad para bloquear la pantalla y abrir el menú de apagado con la voz.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onEnable,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+            ) {
+                Text("Activar accesibilidad")
             }
         }
     }

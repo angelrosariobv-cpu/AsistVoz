@@ -1,6 +1,8 @@
 package com.asistvoz.app.audio
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityService
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -8,14 +10,22 @@ import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.provider.AlarmClock
+import android.provider.Settings
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.VoiceCommand
+import java.util.Locale
 
 /**
  * Ejecuta las acciones de los comandos. Devuelve un texto breve de resultado
@@ -30,6 +40,9 @@ class CommandExecutor(context: Context) {
     private val cameraManager: CameraManager? by lazy {
         appContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
     }
+    private val audioManager: AudioManager? by lazy {
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // Solo se accede desde el hilo principal.
@@ -42,16 +55,44 @@ class CommandExecutor(context: Context) {
                 ActionType.LINTERNA_OFF -> setTorch(false)
                 ActionType.LLAMAR_CONTACTO -> callNumber(command.value)
                 ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(command.value)
+                ActionType.MENSAJE_WHATSAPP -> openWhatsAppMessage(command.value)
                 ActionType.ABRIR_APP -> openApp(command.value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(command.value)
+                ActionType.MODO_SILENCIO -> setRingerMode(AudioManager.RINGER_MODE_SILENT)
+                ActionType.MODO_VIBRAR -> setRingerMode(AudioManager.RINGER_MODE_VIBRATE)
+                ActionType.MODO_NORMAL -> setRingerMode(AudioManager.RINGER_MODE_NORMAL)
+                ActionType.SUBIR_VOLUMEN -> adjustMusicVolume(raise = true)
+                ActionType.BAJAR_VOLUMEN -> adjustMusicVolume(raise = false)
+                ActionType.MUSICA_ANTERIOR -> sendMediaKey(
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                    "Canción anterior."
+                )
+                ActionType.MUSICA_PLAY_PAUSA -> sendMediaKey(
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    "Reproducir / pausar."
+                )
+                ActionType.MUSICA_SIGUIENTE -> sendMediaKey(
+                    KeyEvent.KEYCODE_MEDIA_NEXT,
+                    "Siguiente canción."
+                )
+                ActionType.TEMPORIZADOR -> startTimer(command.value)
+                ActionType.ALARMA -> setAlarm(command.value)
+                ActionType.BLOQUEAR_PANTALLA -> lockScreen()
+                ActionType.MENU_APAGADO -> openPowerMenu()
             }
         } catch (e: SecurityException) {
-            "Permiso denegado: ${e.message ?: command.action.name.lowercase()}."
+            val message = "Permiso denegado: ${e.message ?: command.action.name.lowercase()}."
+            showToast(message)
+            message
         } catch (e: Exception) {
-            e.message?.takeIf { it.isNotBlank() }
+            val message = e.message?.takeIf { it.isNotBlank() }
                 ?: "No se pudo ejecutar ${command.action.name.lowercase()}."
+            showToast(message)
+            message
         }
     }
+
+    // ------------------------------------------------------------ Linterna
 
     private fun setTorch(enabled: Boolean): String {
         val manager = cameraManager ?: return "Este dispositivo no tiene servicio de cámara."
@@ -81,6 +122,8 @@ class CommandExecutor(context: Context) {
         }
     }
 
+    // ------------------------------------------------------------ Llamadas y WhatsApp
+
     private fun callNumber(rawValue: String): String {
         val phone = rawValue.trim().filter { it.isDigit() || it == '+' || it == '*' || it == '#' }
         if (phone.isEmpty()) return "El comando de llamada no tiene un número válido."
@@ -108,10 +151,6 @@ class CommandExecutor(context: Context) {
 
     /**
      * Abre directamente el chat de WhatsApp con el número guardado.
-     *
-     * Si el número ya incluye el código de país de Panamá (507) o supera los
-     * 8 dígitos (se asume que ya trae otro código de país), se conserva tal
-     * cual. Si es un número local de 8 dígitos o menos, se le antepone 507.
      */
     private fun openWhatsAppChat(rawValue: String): String {
         val digits = normalizePhoneDigits(rawValue)
@@ -120,23 +159,60 @@ class CommandExecutor(context: Context) {
             showToast(message)
             return message
         }
+        return launchWhatsApp(
+            phone = buildWhatsAppPhone(digits),
+            message = null,
+            successMessage = "Abriendo contacto de WhatsApp…"
+        )
+    }
 
-        val phone = buildWhatsAppPhone(digits)
-        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$phone")
+    /**
+     * Abre el chat de WhatsApp con un mensaje preescrito. El valor guardado
+     * tiene el formato "numero|mensaje" (el mensaje es opcional).
+     */
+    private fun openWhatsAppMessage(rawValue: String): String {
+        val raw = rawValue.trim()
+        val numberPart = raw.substringBefore('|')
+        val message = raw.substringAfter('|', "").trim()
+        val digits = normalizePhoneDigits(numberPart)
+        if (digits.isEmpty()) {
+            val text = "El comando de mensaje de WhatsApp no tiene un número de teléfono válido."
+            showToast(text)
+            return text
+        }
+        return launchWhatsApp(
+            phone = buildWhatsAppPhone(digits),
+            message = message.takeIf { it.isNotEmpty() },
+            successMessage = "Abriendo WhatsApp con mensaje…"
+        )
+    }
+
+    private fun launchWhatsApp(
+        phone: String,
+        message: String?,
+        successMessage: String
+    ): String {
+        val textParameter = message?.let { "&text=${Uri.encode(it)}" } ?: ""
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$phone$textParameter")
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage(WHATSAPP_PACKAGE)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
             appContext.startActivity(intent)
-            "Abriendo contacto de WhatsApp…"
+            successMessage
         } catch (e: Exception) {
-            val message = "No se pudo abrir WhatsApp. Comprueba que esté instalado."
-            showToast(message)
-            message
+            val text = "No se pudo abrir WhatsApp. Comprueba que esté instalado."
+            showToast(text)
+            text
         }
     }
 
+    /**
+     * Si el número ya incluye el código de país de Panamá (507) o supera los
+     * 8 dígitos (se asume que ya trae otro código de país), se conserva tal
+     * cual. Si es un número local de 8 dígitos o menos, se le antepone 507.
+     */
     private fun buildWhatsAppPhone(rawDigits: String): String {
         return if (rawDigits.startsWith(PANAMA_COUNTRY_CODE) ||
             rawDigits.length > WHATSAPP_LOCAL_DIGITS
@@ -150,11 +226,7 @@ class CommandExecutor(context: Context) {
     private fun normalizePhoneDigits(raw: String): String =
         raw.filter { it.isDigit() }
 
-    private fun showToast(message: String) {
-        mainHandler.post {
-            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
-        }
-    }
+    // ------------------------------------------------------------ Apps y multimedia
 
     private fun openApp(rawPackage: String): String {
         val packageName = rawPackage.trim()
@@ -223,6 +295,181 @@ class CommandExecutor(context: Context) {
         runCatching { player.release() }
     }
 
+    // ------------------------------------------------------------ Sonido y música
+
+    private fun setRingerMode(mode: Int): String {
+        if (mode == AudioManager.RINGER_MODE_SILENT) {
+            val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE)
+                as? NotificationManager
+            if (notificationManager == null ||
+                !notificationManager.isNotificationPolicyAccessGranted
+            ) {
+                promptNotificationPolicyAccess()
+                return "Concede acceso a «No molestar» para activar el modo silencio."
+            }
+        }
+
+        val manager = audioManager ?: return "Este dispositivo no tiene servicio de audio."
+        val label = when (mode) {
+            AudioManager.RINGER_MODE_SILENT -> "modo silencio"
+            AudioManager.RINGER_MODE_VIBRATE -> "modo vibración"
+            else -> "modo normal"
+        }
+        return try {
+            manager.ringerMode = mode
+            "Activado: $label."
+        } catch (e: SecurityException) {
+            promptNotificationPolicyAccess()
+            "Se necesita acceso a «No molestar» para cambiar el modo de sonido."
+        }
+    }
+
+    private fun promptNotificationPolicyAccess() {
+        showToast("Concede acceso a «No molestar» a AsistVoz.")
+        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+            .onFailure { showToast("No se pudieron abrir los ajustes de «No molestar».") }
+    }
+
+    private fun adjustMusicVolume(raise: Boolean): String {
+        val manager = audioManager ?: return "Este dispositivo no tiene servicio de audio."
+        return try {
+            manager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (raise) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER,
+                AudioManager.FLAG_SHOW_UI
+            )
+            if (raise) "Subiendo volumen…" else "Bajando volumen…"
+        } catch (e: SecurityException) {
+            "No se pudo cambiar el volumen."
+        }
+    }
+
+    private fun sendMediaKey(keyCode: Int, successMessage: String): String {
+        val manager = audioManager ?: return "Este dispositivo no tiene servicio de audio."
+        val now = SystemClock.uptimeMillis()
+        val downEvent = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0)
+        val upEvent = KeyEvent(now, now + 1, KeyEvent.ACTION_UP, keyCode, 0)
+        return try {
+            manager.dispatchMediaKeyEvent(downEvent)
+            manager.dispatchMediaKeyEvent(upEvent)
+            successMessage
+        } catch (e: Exception) {
+            "No se pudo controlar la reproducción de música."
+        }
+    }
+
+    // ------------------------------------------------------------ Temporizador y alarma
+
+    private fun startTimer(rawValue: String): String {
+        val seconds = rawValue.trim().toIntOrNull()
+        if (seconds == null || seconds <= 0) {
+            val message = "El temporizador necesita los segundos (ej. 600 = 10 min)."
+            showToast(message)
+            return message
+        }
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(intent)
+            "Temporizador iniciado: ${formatSeconds(seconds)}."
+        } catch (e: Exception) {
+            val message = "No se encontró la app de reloj para poner el temporizador."
+            showToast(message)
+            message
+        }
+    }
+
+    private fun formatSeconds(seconds: Int): String = when {
+        seconds >= 3600 && seconds % 3600 == 0 -> "${seconds / 3600} h"
+        seconds >= 60 && seconds % 60 == 0 -> "${seconds / 60} min"
+        else -> "$seconds s"
+    }
+
+    private fun setAlarm(rawValue: String): String {
+        val match = ALARM_TIME_REGEX.matchEntire(rawValue.trim())
+        if (match == null) {
+            val message = "La alarma necesita la hora en formato HH:mm (ej. 07:00)."
+            showToast(message)
+            return message
+        }
+        val hour = match.groupValues[1].toInt()
+        val minute = match.groupValues[2].toInt()
+        val label = String.format(Locale.US, "%02d:%02d", hour, minute)
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            putExtra(AlarmClock.EXTRA_HOUR, hour)
+            putExtra(AlarmClock.EXTRA_MINUTES, minute)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(intent)
+            "Alarma programada para las $label."
+        } catch (e: Exception) {
+            val message = "No se encontró la app de reloj para programar la alarma."
+            showToast(message)
+            message
+        }
+    }
+
+    // ------------------------------------------------------------ Accesibilidad
+
+    private fun lockScreen(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            val message = "Bloquear pantalla requiere Android 9 o superior."
+            showToast(message)
+            return message
+        }
+        return performAccessibilityGlobalAction(
+            action = AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN,
+            purpose = "bloquear la pantalla",
+            successMessage = "Bloqueando pantalla…"
+        )
+    }
+
+    private fun openPowerMenu(): String = performAccessibilityGlobalAction(
+        action = AccessibilityService.GLOBAL_ACTION_POWER_DIALOG,
+        purpose = "abrir el menú de apagado",
+        successMessage = "Abriendo menú de apagado…"
+    )
+
+    private fun performAccessibilityGlobalAction(
+        action: Int,
+        purpose: String,
+        successMessage: String
+    ): String {
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility(purpose)
+            return "Activa el servicio de accesibilidad de AsistVoz para $purpose."
+        }
+        val performed = AsistVozAccessibilityService.performGlobalActionIfConnected(action)
+        if (!performed) {
+            promptEnableAccessibility(purpose)
+            return "No se pudo $purpose. Revisa el servicio de accesibilidad de AsistVoz."
+        }
+        return successMessage
+    }
+
+    private fun promptEnableAccessibility(purpose: String) {
+        showToast("Activa el servicio de accesibilidad de AsistVoz para $purpose.")
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+            .onFailure { showToast("No se pudieron abrir los ajustes de accesibilidad.") }
+    }
+
+    // ------------------------------------------------------------ Utilidades
+
+    private fun showToast(message: String) {
+        mainHandler.post {
+            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+        }
+    }
+
     /** Libera el reproductor al destruirse el servicio. */
     fun release() {
         mainHandler.post { stopCurrentPlayer() }
@@ -232,5 +479,6 @@ class CommandExecutor(context: Context) {
         private const val WHATSAPP_PACKAGE = "com.whatsapp"
         private const val PANAMA_COUNTRY_CODE = "507"
         private const val WHATSAPP_LOCAL_DIGITS = 8
+        private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
     }
 }

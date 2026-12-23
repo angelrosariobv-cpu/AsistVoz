@@ -14,6 +14,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asistvoz.app.BuildConfig
+import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceListenerService
@@ -102,13 +103,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _openInstallSettings = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openInstallSettings: SharedFlow<Unit> = _openInstallSettings.asSharedFlow()
 
-    // ---------- Battery optimization ----------
+    // ---------- Battery optimization y accesibilidad ----------
     private val _ignoringBatteryOptimizations = MutableStateFlow(false)
     val ignoringBatteryOptimizations: StateFlow<Boolean> = _ignoringBatteryOptimizations.asStateFlow()
+
+    private val _accessibilityEnabled = MutableStateFlow(false)
+    val accessibilityEnabled: StateFlow<Boolean> = _accessibilityEnabled.asStateFlow()
 
     init {
         _commands.value = CommandRepository.loadCommands(app)
         refreshBatteryOptimization()
+        refreshAccessibilityStatus()
         prepareModel()
         // Comprobación silenciosa al abrir la app.
         checkForUpdates(manual = false)
@@ -315,6 +320,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshBatteryOptimization() {
         _ignoringBatteryOptimizations.value = isIgnoringBatteryOptimizations()
+    }
+
+    fun refreshAccessibilityStatus() {
+        _accessibilityEnabled.value = AsistVozAccessibilityService.isServiceEnabled(app)
+    }
+
+    fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { app.startActivity(intent) }
+            .onFailure { showMessage("No se pudieron abrir los ajustes de accesibilidad.") }
     }
 
     fun requestIgnoreBatteryOptimizations() {

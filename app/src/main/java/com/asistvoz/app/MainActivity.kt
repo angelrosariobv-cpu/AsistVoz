@@ -23,7 +23,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // El usuario pudo volver de los ajustes de batería o de permisos.
+        // El usuario pudo volver de los ajustes de batería, permisos o accesibilidad.
         viewModel.refreshBatteryOptimization()
+        viewModel.refreshAccessibilityStatus()
     }
 }

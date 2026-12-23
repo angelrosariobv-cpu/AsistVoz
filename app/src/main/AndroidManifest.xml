@@ -10,6 +10,12 @@
     <!-- Llamadas -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
 
+    <!-- Alarmas y temporizadores rápidos (AlarmClock) -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
+    <!-- Acceso a «No molestar» para el modo silencio -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
     <!-- Permite mostrar avisos (Toast) y abrir WhatsApp desde el servicio en segundo plano -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -70,6 +76,20 @@
             android:exported="false"
             android:foregroundServiceType="microphone"
             android:stopWithTask="false" />
+
+        <!-- Servicio de accesibilidad mínimo para bloquear pantalla y abrir el menú de apagado -->
+        <service
+            android:name=".accessibility.AsistVozAccessibilityService"
+            android:exported="true"
+            android:label="@string/accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
 
         <!-- Proveedor de archivos para instalar el APK descargado -->
         <provider
