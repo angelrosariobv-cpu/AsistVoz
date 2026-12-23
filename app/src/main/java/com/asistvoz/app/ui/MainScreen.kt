@@ -72,6 +72,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
+import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
 
@@ -127,6 +128,16 @@ fun MainScreen(viewModel: MainViewModel) {
         }
     }
 
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.showMessage(
+                "Sin permiso de contactos: no se podrán buscar contactos de WhatsApp."
+            )
+        }
+    }
+
     val installSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
@@ -176,6 +187,12 @@ fun MainScreen(viewModel: MainViewModel) {
                     PackageManager.PERMISSION_GRANTED
                 ) {
                     add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                if (commands.any { it.action == ActionType.LLAMAR_WHATSAPP } &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.READ_CONTACTS)
                 }
             }
             if (missing.isEmpty()) {
@@ -385,6 +402,9 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             onRequestCallPermission = {
                 callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+            },
+            onRequestContactsPermission = {
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
             }
         )
     }

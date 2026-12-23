@@ -7,7 +7,7 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 - Escucha en segundo plano con servicio en primer plano (`foregroundServiceType="microphone"`) y notificación persistente de baja prioridad con acción **Detener**.
 - Gramática restringida dinámica: se construye un array JSON con todas las frases normalizadas de los comandos guardados + `[unk]` y se pasa a `Recognizer(model, 16000f, grammarJson)`. Al añadir, editar o borrar comandos se recarga en caliente sin reiniciar la app.
 - Enfriamiento de 2 000 ms por acción para evitar ejecuciones duplicadas.
-- Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
+- Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), llamar por WhatsApp (`LLAMAR_WHATSAPP`, buscando el contacto en `ContactsContract.Data` con MIME `vnd.android.cursor.item/vnd.com.whatsapp.voip.call`), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
 - Extracción del modelo Vosk desde `assets/model-es` a `filesDir/model-es` en el primer arranque, con estado de carga en pantalla.
 - Comandos personalizados guardados con `SharedPreferences` + JSON (sin base de datos ni kapt/KSP).
 - Autoactualizador integrado: consulta `https://api.github.com/repos/angelrosariobv-cpu/AsistVoz/releases/latest`, compara la versión, descarga el APK con barra de progreso y abre el instalador mediante `FileProvider`.
@@ -62,7 +62,8 @@ El workflow restaura `keystore/asistvoz.keystore` y pasa las credenciales como p
 - `RECORD_AUDIO`: reconocimiento de voz.
 - `POST_NOTIFICATIONS` (Android 13+): notificación del servicio.
 - `FOREGROUND_SERVICE` y `FOREGROUND_SERVICE_MICROPHONE`: servicio en primer plano con micrófono (Android 14).
-- `CALL_PHONE`: realizar llamadas; si se deniega, el comando abre el marcador.
+- `CALL_PHONE`: realizar llamadas normales; si se deniega, el comando abre el marcador.
+- `READ_CONTACTS`: buscar el contacto de WhatsApp por número para las llamadas por WhatsApp; se pide al elegir/guardar `LLAMAR_WHATSAPP` y al activar la escucha si hay comandos de WhatsApp.
 - `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`: botón «Optimizar batería» para evitar que Android cierre el servicio.
 - `INTERNET` y `REQUEST_INSTALL_PACKAGES`: autoactualización desde GitHub Releases.
 - `CAMERA` no es necesario: el flash se controla con `CameraManager.setTorchMode` y se manejan las excepciones si no hay flash o la cámara está ocupada.

@@ -12,6 +12,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.ContactsContract
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.VoiceCommand
@@ -41,6 +43,7 @@ class CommandExecutor(context: Context) {
                 ActionType.LINTERNA_ON -> setTorch(true)
                 ActionType.LINTERNA_OFF -> setTorch(false)
                 ActionType.LLAMAR_CONTACTO -> callNumber(command.value)
+                ActionType.LLAMAR_WHATSAPP -> callWhatsApp(command.value)
                 ActionType.ABRIR_APP -> openApp(command.value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(command.value)
             }
@@ -102,6 +105,121 @@ class CommandExecutor(context: Context) {
                 Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             "Permiso de llamadas no concedido; se abrió el marcador con $phone."
+        }
+    }
+
+    /**
+     * Realiza una llamada de voz por WhatsApp.
+     *
+     * WhatsApp expone una fila en ContactsContract.Data con MIME
+     * "vnd.android.cursor.item/vnd.com.whatsapp.voip.call" por cada contacto
+     * que permite llamadas VoIP. El _ID de esa fila es el DATA_ID que se añade
+     * a Data.CONTENT_URI para abrir la llamada.
+     */
+    private fun callWhatsApp(rawValue: String): String {
+        val targetDigits = normalizePhoneDigits(rawValue)
+        if (targetDigits.isEmpty()) {
+            val message = "El comando de WhatsApp no tiene un número de teléfono válido."
+            showToast(message)
+            return message
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.READ_CONTACTS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            val message = "No se encontró el contacto en WhatsApp. " +
+                "Concede el permiso de contactos para buscar contactos de WhatsApp."
+            showToast(message)
+            return message
+        }
+
+        val dataId = findWhatsAppCallDataId(targetDigits)
+        if (dataId == null) {
+            val message = "No se encontró el contacto en WhatsApp."
+            showToast(message)
+            return message
+        }
+
+        return try {
+            val dataUri = Uri.withAppendedPath(
+                ContactsContract.Data.CONTENT_URI,
+                dataId.toString()
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(dataUri, WHATSAPP_CALL_MIME)
+                setPackage(WHATSAPP_PACKAGE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            "Llamando por WhatsApp…"
+        } catch (e: Exception) {
+            val message = "No se encontró el contacto en WhatsApp o no se pudo iniciar la llamada."
+            showToast(message)
+            message
+        }
+    }
+
+    /**
+     * Busca en ContactsContract.Data la fila de llamada VoIP de WhatsApp cuyo
+     * número coincida con [targetDigits]. Primero intenta una coincidencia
+     * exacta y, si no existe, compara los últimos 8 dígitos de ambos números
+     * para tolerar prefijos de país y formatos distintos.
+     */
+    private fun findWhatsAppCallDataId(targetDigits: String): Long? {
+        val projection = arrayOf(
+            ContactsContract.Data._ID,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        val selection = "${ContactsContract.Data.MIMETYPE} = ?"
+        val selectionArgs = arrayOf(WHATSAPP_CALL_MIME)
+
+        return try {
+            appContext.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                projection,
+                selection,
+                selectionArgs,
+                null
+            )?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
+                val numberIndex = cursor.getColumnIndexOrThrow(
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                )
+                var partialMatch: Long? = null
+
+                while (cursor.moveToNext()) {
+                    val rowDigits = normalizePhoneDigits(cursor.getString(numberIndex).orEmpty())
+                    if (rowDigits.isEmpty()) continue
+
+                    if (rowDigits == targetDigits) {
+                        return@use cursor.getLong(idIndex)
+                    }
+                    if (partialMatch == null &&
+                        targetDigits.length >= PARTIAL_MATCH_DIGITS &&
+                        rowDigits.length >= PARTIAL_MATCH_DIGITS &&
+                        targetDigits.takeLast(PARTIAL_MATCH_DIGITS) ==
+                        rowDigits.takeLast(PARTIAL_MATCH_DIGITS)
+                    ) {
+                        partialMatch = cursor.getLong(idIndex)
+                    }
+                }
+                partialMatch
+            }
+        } catch (e: SecurityException) {
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun normalizePhoneDigits(raw: String): String =
+        raw.filter { it.isDigit() }
+
+    private fun showToast(message: String) {
+        mainHandler.post {
+            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -175,5 +293,12 @@ class CommandExecutor(context: Context) {
     /** Libera el reproductor al destruirse el servicio. */
     fun release() {
         mainHandler.post { stopCurrentPlayer() }
+    }
+
+    companion object {
+        private const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val WHATSAPP_CALL_MIME =
+            "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
+        private const val PARTIAL_MATCH_DIGITS = 8
     }
 }
