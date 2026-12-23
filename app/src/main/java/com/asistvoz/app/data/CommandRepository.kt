@@ -1,0 +1,89 @@
+package com.asistvoz.app.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Persistencia ligera con SharedPreferences + JSON (sin bases de datos ni kapt).
+ * La primera vez que se abre la app se guardan los comandos de ejemplo.
+ */
+object CommandRepository {
+
+    private const val PREFS_NAME = "asistvoz_commands"
+    private const val KEY_COMMANDS = "commands_json"
+    private const val KEY_INITIALIZED = "initialized"
+
+    private val lock = Any()
+
+    fun loadCommands(context: Context): List<VoiceCommand> = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_INITIALIZED, false)) {
+            val defaults = defaultCommands()
+            prefs.edit()
+                .putString(KEY_COMMANDS, serialize(defaults))
+                .putBoolean(KEY_INITIALIZED, true)
+                .apply()
+            return defaults
+        }
+        parseCommands(prefs.getString(KEY_COMMANDS, null))
+    }
+
+    fun saveCommands(context: Context, commands: List<VoiceCommand>) = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString(KEY_COMMANDS, serialize(commands))
+            .putBoolean(KEY_INITIALIZED, true)
+            .apply()
+        // Recarga la gramática en caliente si el servicio está escuchando.
+        com.asistvoz.app.audio.VoiceListenerService.notifyGrammarChanged(context.applicationContext)
+    }
+
+    /**
+     * Comandos de ejemplo del primer inicio.
+     *
+     * El modelo pequeño de español no contiene "proyectate" ni "apagate" como
+     * palabras sueltas del vocabulario; Vosk ignora esas palabras si se usan
+     * solas en la gramática. Por eso cada ejemplo incluye, además de la frase
+     * principal pedida, variantes que sí existen en el vocabulario ("cel
+     * proyecta", "cell proyecta", "apaga") para que funcionen al hablar.
+     */
+    fun defaultCommands(): List<VoiceCommand> = listOf(
+        VoiceCommand(
+            id = "6f1c1a2e-5b1e-4a0e-9d0a-000000000001",
+            phrases = listOf(
+                "cell proyectate",
+                "cel proyectate",
+                "cel proyecta",
+                "cell proyecta"
+            ),
+            action = ActionType.LINTERNA_ON,
+            value = ""
+        ),
+        VoiceCommand(
+            id = "6f1c1a2e-5b1e-4a0e-9d0a-000000000002",
+            phrases = listOf("apagate", "apaga"),
+            action = ActionType.LINTERNA_OFF,
+            value = ""
+        )
+    )
+
+    private fun serialize(commands: List<VoiceCommand>): String {
+        val array = JSONArray()
+        commands.forEach { array.put(it.toJson()) }
+        return array.toString()
+    }
+
+    private fun parseCommands(raw: String?): List<VoiceCommand> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    VoiceCommand.fromJson(obj)?.let { add(it) }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+}

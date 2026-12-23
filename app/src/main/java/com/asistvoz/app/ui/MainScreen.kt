@@ -1,0 +1,1014 @@
+package com.asistvoz.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryAlert
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.asistvoz.app.BuildConfig
+import com.asistvoz.app.audio.ListenerStatus
+import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.update.AppUpdater
+
+private data class ListeningVisual(
+    val title: String,
+    val subtitle: String,
+    val container: Color,
+    val content: Color,
+    val icon: ImageVector?,
+    val iconTint: Color,
+    val iconBackground: Color,
+    val showSpinner: Boolean,
+    val enabled: Boolean,
+    val badge: String? = null,
+    val borderColor: Color? = null
+)
+
+@Composable
+fun MainScreen(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val voice by viewModel.voiceState.collectAsStateWithLifecycle()
+    val model by viewModel.modelState.collectAsStateWithLifecycle()
+    val commands by viewModel.commands.collectAsStateWithLifecycle()
+    val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var showEditor by remember { mutableStateOf(false) }
+    var editingCommand by remember { mutableStateOf<VoiceCommand?>(null) }
+    var commandToDelete by remember { mutableStateOf<VoiceCommand?>(null) }
+
+    // --- Lanzadores de permisos y ajustes ---
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val micGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED || result[Manifest.permission.RECORD_AUDIO] == true
+        if (micGranted) {
+            viewModel.startListening()
+        } else {
+            viewModel.showMessage("Se necesita el permiso de micrófono para activar la escucha.")
+        }
+    }
+
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            viewModel.showMessage("Sin permiso de llamadas: los comandos de llamada abrirán el marcador.")
+        }
+    }
+
+    val installSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onInstallPermissionResult()
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.messages.collect { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message, withDismissAction = true)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.openInstallSettings.collect {
+            val intent = AppUpdater.unknownSourcesSettingsIntent(context.packageName)
+            try {
+                installSettingsLauncher.launch(intent)
+            } catch (e: Exception) {
+                viewModel.onInstallSettingsLaunchFailed(e.message)
+            }
+        }
+    }
+
+    val closeEditor: () -> Unit = {
+        showEditor = false
+        editingCommand = null
+    }
+
+    val onToggleListening: () -> Unit = {
+        val active = voice.status == ListenerStatus.LISTENING || voice.status == ListenerStatus.LOADING
+        if (active) {
+            viewModel.stopListening()
+        } else if (!model.isReady) {
+            viewModel.showMessage(
+                model.error ?: "El modelo de voz aún se está preparando. Espera un momento."
+            )
+        } else {
+            val missing = buildList {
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            if (missing.isEmpty()) {
+                viewModel.startListening()
+            } else {
+                permissionLauncher.launch(missing.toTypedArray())
+            }
+        }
+    }
+
+    // --- Estado visual del botón central ---
+
+    val colors = MaterialTheme.colorScheme
+    val modelBusy = model.isPreparing || (!model.isReady && model.error == null)
+    val visual = when {
+        model.error != null -> ListeningVisual(
+            title = "Modelo no disponible",
+            subtitle = "Revisa el aviso de abajo para reintentar la carga",
+            container = colors.errorContainer,
+            content = colors.onErrorContainer,
+            icon = Icons.Default.Warning,
+            iconTint = colors.onErrorContainer,
+            iconBackground = colors.onErrorContainer.copy(alpha = 0.14f),
+            showSpinner = false,
+            enabled = false
+        )
+
+        modelBusy -> ListeningVisual(
+            title = "Cargando modelo…",
+            subtitle = "Preparando el reconocimiento de voz offline (solo la primera vez)",
+            container = colors.surfaceVariant,
+            content = colors.onSurface,
+            icon = null,
+            iconTint = colors.primary,
+            iconBackground = colors.primary.copy(alpha = 0.14f),
+            showSpinner = true,
+            enabled = false
+        )
+
+        voice.status == ListenerStatus.LISTENING -> ListeningVisual(
+            title = "Escuchando",
+            subtitle = "Toca para detener la escucha",
+            container = colors.primary,
+            content = colors.onPrimary,
+            icon = Icons.Default.Stop,
+            iconTint = colors.onPrimary,
+            iconBackground = colors.onPrimary.copy(alpha = 0.16f),
+            showSpinner = false,
+            enabled = true,
+            badge = "Servicio en primer plano activo"
+        )
+
+        voice.status == ListenerStatus.LOADING -> ListeningVisual(
+            title = "Cargando modelo…",
+            subtitle = "Iniciando el reconocedor de voz offline…",
+            container = colors.surfaceVariant,
+            content = colors.onSurface,
+            icon = null,
+            iconTint = colors.primary,
+            iconBackground = colors.primary.copy(alpha = 0.14f),
+            showSpinner = true,
+            enabled = true
+        )
+
+        voice.status == ListenerStatus.ERROR -> ListeningVisual(
+            title = "Escucha detenida",
+            subtitle = "Toca para reintentar",
+            container = colors.errorContainer,
+            content = colors.onErrorContainer,
+            icon = Icons.Default.ErrorOutline,
+            iconTint = colors.onErrorContainer,
+            iconBackground = colors.onErrorContainer.copy(alpha = 0.14f),
+            showSpinner = false,
+            enabled = true
+        )
+
+        else -> ListeningVisual(
+            title = "Detenido",
+            subtitle = "Toca para activar la escucha",
+            container = colors.surface,
+            content = colors.onSurface,
+            icon = Icons.Default.Mic,
+            iconTint = colors.primary,
+            iconBackground = colors.primary.copy(alpha = 0.14f),
+            showSpinner = false,
+            enabled = true,
+            borderColor = colors.primary.copy(alpha = 0.55f)
+        )
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = colors.background,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        floatingActionButton = {
+            FloatingActionButton(
+                onClick = {
+                    editingCommand = null
+                    showEditor = true
+                },
+                containerColor = colors.primary,
+                contentColor = colors.onPrimary
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Añadir comando"
+                )
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 112.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item {
+                Header(versionName = BuildConfig.VERSION_NAME)
+            }
+
+            item {
+                ListeningControlCard(visual = visual, onClick = onToggleListening)
+            }
+
+            if (model.error != null) {
+                item {
+                    ModelErrorCard(
+                        message = model.error.orEmpty(),
+                        onRetry = { viewModel.retryPrepareModel() }
+                    )
+                }
+            } else if (model.isPreparing) {
+                item {
+                    Text(
+                        text = "La primera vez se extrae el modelo de español (~40 MB) en el almacenamiento interno. No se necesita internet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp)
+                    )
+                }
+            }
+
+            if (voice.status == ListenerStatus.ERROR && !voice.errorMessage.isNullOrBlank()) {
+                item {
+                    ServiceErrorCard(message = voice.errorMessage.orEmpty())
+                }
+            }
+
+            if (voice.feedback.isNotBlank()) {
+                item {
+                    FeedbackCard(feedback = voice.feedback)
+                }
+            }
+
+            item {
+                LastPhraseCard(lastPhrase = voice.lastPhrase, status = voice.status)
+            }
+
+            if (!ignoringBattery) {
+                item {
+                    BatteryOptimizationCard(onOptimize = { viewModel.requestIgnoreBatteryOptimizations() })
+                }
+            }
+
+            item {
+                CommandsHeader(count = commands.size)
+            }
+
+            if (commands.isEmpty()) {
+                item {
+                    EmptyCommandsCard()
+                }
+            } else {
+                items(items = commands, key = { it.id }) { command ->
+                    CommandCard(
+                        command = command,
+                        onEdit = {
+                            editingCommand = command
+                            showEditor = true
+                        },
+                        onDelete = { commandToDelete = command }
+                    )
+                }
+            }
+
+            item {
+                FooterCard(
+                    versionName = BuildConfig.VERSION_NAME,
+                    isChecking = updateState.isChecking,
+                    onCheckUpdate = { viewModel.checkForUpdates(manual = true) }
+                )
+            }
+        }
+    }
+
+    if (showEditor) {
+        CommandEditorDialog(
+            command = editingCommand,
+            onDismiss = closeEditor,
+            onSave = { command ->
+                viewModel.saveCommand(command)
+                closeEditor()
+            },
+            onRequestCallPermission = {
+                callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+            }
+        )
+    }
+
+    commandToDelete?.let { command ->
+        AlertDialog(
+            onDismissRequest = { commandToDelete = null },
+            title = { Text("¿Eliminar comando?") },
+            text = {
+                Text(
+                    "Se eliminará el comando con las frases " +
+                        command.phrases.joinToString(", ") { "«$it»" } +
+                        ". Esta acción no se puede deshacer."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteCommand(command.id)
+                        commandToDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { commandToDelete = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (updateState.info != null) {
+        UpdateDialog(
+            state = updateState,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onDismiss = { viewModel.dismissUpdateDialog() },
+            onUpdateClick = {
+                if (updateState.downloadedApk != null) {
+                    viewModel.installDownloadedUpdate()
+                } else {
+                    viewModel.downloadUpdate()
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun Header(versionName: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "AsistVoz",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Comandos de voz offline, sin anuncios ni suscripciones",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        ) {
+            Text(
+                text = "v$versionName",
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun ListeningControlCard(
+    visual: ListeningVisual,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(28.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(
+                enabled = visual.enabled,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        shape = shape,
+        color = visual.container,
+        contentColor = visual.content,
+        border = visual.borderColor?.let { BorderStroke(1.dp, it) }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 26.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(78.dp)
+                    .clip(CircleShape)
+                    .background(visual.iconBackground),
+                contentAlignment = Alignment.Center
+            ) {
+                if (visual.showSpinner) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(38.dp),
+                        color = visual.iconTint,
+                        strokeWidth = 3.dp
+                    )
+                } else if (visual.icon != null) {
+                    Icon(
+                        imageVector = visual.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(38.dp),
+                        tint = visual.iconTint
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Text(
+                text = visual.title,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = visual.content,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(4.dp))
+
+            Text(
+                text = visual.subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = visual.content.copy(alpha = 0.8f),
+                textAlign = TextAlign.Center
+            )
+
+            if (visual.badge != null) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = visual.content.copy(alpha = 0.16f),
+                    contentColor = visual.content
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(visual.content)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = visual.badge,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelErrorCard(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "No se pudo cargar el modelo de voz",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onRetry,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Reintentar carga")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceErrorCard(message: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = Icons.Default.ErrorOutline,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = "La escucha se detuvo",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedbackCard(feedback: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = feedback,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LastPhraseCard(
+    lastPhrase: String,
+    status: ListenerStatus
+) {
+    val hasPhrase = lastPhrase.isNotBlank()
+    val isUnknown = lastPhrase == "(no reconocido)"
+    val helper = when {
+        hasPhrase && !isUnknown -> "Así es como Vosk está entendiendo tu voz."
+        hasPhrase && isUnknown -> "Vosk oyó algo que no coincide con tus frases. Prueba a decirlo más cerca del micrófono."
+        status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
+        status == ListenerStatus.LOADING -> "La tarjeta se actualizará en cuanto Vosk reconozca algo."
+        else -> "Activa la escucha para empezar a probar tus comandos."
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "ÚLTIMA FRASE DETECTADA",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (hasPhrase) lastPhrase else "Aún no se ha detectado ninguna frase.",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = if (hasPhrase && !isUnknown) FontWeight.SemiBold else FontWeight.Normal,
+                color = when {
+                    !hasPhrase -> MaterialTheme.colorScheme.onSurfaceVariant
+                    isUnknown -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = helper,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun BatteryOptimizationCard(onOptimize: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.BatteryAlert,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Evita que Android cierre la escucha",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Desactiva la optimización de batería para AsistVoz. Así el servicio sigue activo aunque apagues la pantalla.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+            )
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = onOptimize,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary
+                )
+            ) {
+                Text("Optimizar batería")
+            }
+        }
+    }
+}
+
+@Composable
+private fun CommandsHeader(count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Tus comandos",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Se ejecutan al reconocer una de sus frases, con 2 s de enfriamiento por acción.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        ) {
+            Text(
+                text = count.toString(),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyCommandsCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Aún no tienes comandos",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Pulsa el botón + para añadir tu primer comando de voz.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommandCard(
+    command: VoiceCommand,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Surface(
+                    modifier = Modifier.size(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = actionIcon(command.action),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = actionTitle(command.action),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = actionValueSummary(command),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "FRASES",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = command.phrases.joinToString("   ") { "«$it»" },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Editar")
+                }
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Eliminar")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FooterCard(
+    versionName: String,
+    isChecking: Boolean,
+    onCheckUpdate: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Actualizaciones",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "AsistVoz v$versionName · GitHub Releases",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                enabled = !isChecking,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                if (isChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buscando actualización…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buscar actualización")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "La app solo usa internet para comprobar si hay una versión nueva en GitHub. El reconocimiento de voz es 100 % offline y sin anuncios.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

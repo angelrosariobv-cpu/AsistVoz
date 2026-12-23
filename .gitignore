@@ -1,0 +1,25 @@
+*.iml
+.gradle/
+/.kotlin/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.log
+AsistVoz.apk
+
+# Modelo Vosk: el workflow lo descarga en cada compilación (~40 MB).
+# Solo se versiona el marcador .gitkeep de la carpeta.
+/app/src/main/assets/model-es/*
+!/app/src/main/assets/model-es/.gitkeep
+
+# Claves de firma personales: NO subir a un repositorio público.
+# La firma fija de este proyecto se guarda fuera de Git y se restaura desde
+# GitHub Secrets en el workflow (ver README > Firma).
+/keystore/
+*.jks
+*.keystore

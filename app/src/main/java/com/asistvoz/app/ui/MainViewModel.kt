@@ -1,0 +1,371 @@
+package com.asistvoz.app.ui
+
+import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.asistvoz.app.BuildConfig
+import com.asistvoz.app.audio.ModelInstaller
+import com.asistvoz.app.audio.VoiceListenerService
+import com.asistvoz.app.audio.VoiceState
+import com.asistvoz.app.audio.VoiceStateStore
+import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.update.AppUpdater
+import com.asistvoz.app.update.UpdateCheckResult
+import com.asistvoz.app.update.UpdateInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharedFlow as FlowSharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+data class ModelPrepState(
+    val isPreparing: Boolean = true,
+    val isReady: Boolean = false,
+    val error: String? = null
+)
+
+data class UpdateUiState(
+    val info: UpdateInfo? = null,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val progress: Float? = null,
+    val downloadedApk: File? = null,
+    val awaitingPermission: Boolean = false,
+    val error: String? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app: Application
+        get() = getApplication()
+
+    // ---------- Estado de escucha (compartido con el servicio) ----------
+    val voiceState: StateFlow<VoiceState> = VoiceStateStore.state
+
+    // ---------- Modelo de voz ----------
+    private val _modelState = MutableStateFlow(ModelPrepState())
+    val modelState: StateFlow<ModelPrepState> = _modelState.asStateFlow()
+    private var modelJob: Job? = null
+
+    // ---------- Comandos ----------
+    private val _commands = MutableStateFlow<List<VoiceCommand>>(emptyList())
+    val commands: StateFlow<List<VoiceCommand>> = _commands.asStateFlow()
+
+    // ---------- Autoactualización ----------
+    private val _updateState = MutableStateFlow(UpdateUiState())
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _openInstallSettings = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val openInstallSettings: SharedFlow<Unit> = _openInstallSettings.asSharedFlow()
+
+    // ---------- Battery optimization ----------
+    private val _ignoringBatteryOptimizations = MutableStateFlow(false)
+    val ignoringBatteryOptimizations: StateFlow<Boolean> = _ignoringBatteryOptimizations.asStateFlow()
+
+    init {
+        _commands.value = CommandRepository.loadCommands(app)
+        refreshBatteryOptimization()
+        prepareModel()
+        // Comprobación silenciosa al abrir la app.
+        checkForUpdates(manual = false)
+    }
+
+    fun showMessage(text: String) {
+        _messages.tryEmit(text)
+    }
+
+    // ======================= Modelo de voz =======================
+
+    fun prepareModel() {
+        if (modelJob?.isActive == true) return
+        _modelState.value = ModelPrepState(isPreparing = true, isReady = false, error = null)
+        modelJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { ModelInstaller.extractIfNeeded(app) }
+            }
+            result.onSuccess {
+                _modelState.value = ModelPrepState(isPreparing = false, isReady = true, error = null)
+            }.onFailure { error ->
+                _modelState.value = ModelPrepState(
+                    isPreparing = false,
+                    isReady = false,
+                    error = error.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo preparar el modelo de voz."
+                )
+            }
+        }
+    }
+
+    fun retryPrepareModel() {
+        if (!VoiceStateStore.state.value.isPreparingModel) {
+            prepareModel()
+        }
+    }
+
+    // ======================= Escucha =======================
+
+    /** Llamar solo cuando el modelo y el permiso de micrófono estén listos. */
+    fun startListening() {
+        if (!_modelState.value.isReady) {
+            showMessage("El modelo de voz aún no está listo.")
+            return
+        }
+        try {
+            VoiceStateStore.setLoading()
+            val intent = Intent(app, VoiceListenerService::class.java)
+                .setAction(VoiceListenerService.ACTION_START)
+            ContextCompat.startForegroundService(app, intent)
+        } catch (e: Exception) {
+            VoiceStateStore.setError(
+                "No se pudo iniciar el servicio de escucha: ${e.message ?: "error desconocido"}"
+            )
+        }
+    }
+
+    fun stopListening() {
+        val wasActive = VoiceStateStore.state.value.isActive
+        VoiceStateStore.setStopped()
+        if (wasActive) {
+            val intent = Intent(app, VoiceListenerService::class.java)
+                .setAction(VoiceListenerService.ACTION_STOP)
+            runCatching { app.startService(intent) }
+        }
+    }
+
+    // ======================= Comandos =======================
+
+    fun saveCommand(command: VoiceCommand) {
+        val current = _commands.value
+        val exists = current.any { it.id == command.id }
+        val updated = if (exists) {
+            current.map { if (it.id == command.id) command else it }
+        } else {
+            current + command
+        }
+        _commands.value = updated
+        CommandRepository.saveCommands(app, updated)
+        showMessage(if (exists) "Comando actualizado." else "Comando guardado.")
+    }
+
+    fun deleteCommand(id: String) {
+        val updated = _commands.value.filterNot { it.id == id }
+        _commands.value = updated
+        CommandRepository.saveCommands(app, updated)
+        showMessage("Comando eliminado.")
+    }
+
+    // ======================= Batería =======================
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val powerManager = app.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        return powerManager.isIgnoringBatteryOptimizations(app.packageName)
+    }
+
+    fun refreshBatteryOptimization() {
+        _ignoringBatteryOptimizations.value = isIgnoringBatteryOptimizations()
+    }
+
+    fun requestIgnoreBatteryOptimizations() {
+        if (isIgnoringBatteryOptimizations()) {
+            refreshBatteryOptimization()
+            showMessage("AsistVoz ya está exento de la optimización de batería.")
+            return
+        }
+        val requestIntent = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${app.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        val launched = try {
+            app.startActivity(requestIntent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            false
+        } catch (e: SecurityException) {
+            false
+        }
+
+        if (!launched) {
+            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val fallbackLaunched = runCatching { app.startActivity(fallback) }.isSuccess
+            if (!fallbackLaunched) {
+                showMessage("No se pudo abrir los ajustes de batería en este dispositivo.")
+            }
+        }
+    }
+
+    // ======================= Autoactualización =======================
+
+    fun checkForUpdates(manual: Boolean) {
+        if (_updateState.value.isChecking) return
+        _updateState.update { it.copy(isChecking = true) }
+        viewModelScope.launch {
+            when (val result = AppUpdater.checkForUpdate(BuildConfig.VERSION_NAME)) {
+                is UpdateCheckResult.Available -> {
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            info = result.info,
+                            error = null,
+                            progress = null,
+                            downloadedApk = null,
+                            awaitingPermission = false
+                        )
+                    }
+                }
+
+                UpdateCheckResult.UpToDate -> {
+                    _updateState.update { it.copy(isChecking = false) }
+                    if (manual) {
+                        showMessage("Estás en la última versión (v${BuildConfig.VERSION_NAME}).")
+                    }
+                }
+
+                is UpdateCheckResult.Failure -> {
+                    _updateState.update { it.copy(isChecking = false) }
+                    if (manual) showMessage(result.message)
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_updateState.value.isDownloading) return
+        _updateState.update {
+            it.copy(
+                info = null,
+                error = null,
+                progress = null,
+                downloadedApk = null,
+                awaitingPermission = false
+            )
+        }
+    }
+
+    fun downloadUpdate() {
+        val info = _updateState.value.info ?: return
+        if (_updateState.value.isDownloading) return
+        _updateState.update {
+            it.copy(
+                isDownloading = true,
+                progress = null,
+                error = null,
+                downloadedApk = null,
+                awaitingPermission = false
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val file = AppUpdater.downloadApk(app, info) { progress ->
+                    _updateState.update { it.copy(progress = progress) }
+                }
+                _updateState.update {
+                    it.copy(isDownloading = false, progress = 1f, downloadedApk = file)
+                }
+                installDownloadedUpdate()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _updateState.update {
+                    it.copy(
+                        isDownloading = false,
+                        progress = null,
+                        awaitingPermission = false,
+                        error = "No se pudo descargar la actualización: " +
+                            (e.message?.takeIf { msg -> msg.isNotBlank() } ?: "error de red")
+                    )
+                }
+            }
+        }
+    }
+
+    /** Abre el instalador, pidiendo antes el permiso de apps desconocidas si falta. */
+    fun installDownloadedUpdate() {
+        val state = _updateState.value
+        val apk = state.downloadedApk ?: return
+        if (state.isDownloading) return
+
+        if (!AppUpdater.canInstallPackages(app)) {
+            _updateState.update {
+                it.copy(
+                    awaitingPermission = true,
+                    error = "Android necesita tu permiso para instalar apps desconocidas. " +
+                        "Actívalo para AsistVoz y vuelve atrás."
+                )
+            }
+            _openInstallSettings.tryEmit(Unit)
+            return
+        }
+
+        try {
+            AppUpdater.installApk(app, apk)
+            _updateState.update {
+                it.copy(
+                    info = null,
+                    downloadedApk = null,
+                    progress = null,
+                    awaitingPermission = false,
+                    error = null
+                )
+            }
+        } catch (e: Exception) {
+            _updateState.update {
+                it.copy(
+                    awaitingPermission = false,
+                    error = "No se pudo abrir el instalador: " +
+                        (e.message?.takeIf { msg -> msg.isNotBlank() } ?: "error desconocido")
+                )
+            }
+        }
+    }
+
+    /** Se llama al volver de la pantalla de permisos de apps desconocidas. */
+    fun onInstallPermissionResult() {
+        if (_updateState.value.downloadedApk == null) {
+            _updateState.update { it.copy(awaitingPermission = false) }
+            return
+        }
+        if (AppUpdater.canInstallPackages(app)) {
+            installDownloadedUpdate()
+        } else {
+            _updateState.update {
+                it.copy(
+                    awaitingPermission = false,
+                    error = "No se concedió el permiso para instalar apps desconocidas. " +
+                        "Pulsa «Instalar actualización» para reintentarlo."
+                )
+            }
+        }
+    }
+
+    fun onInstallSettingsLaunchFailed(detail: String?) {
+        _updateState.update {
+            it.copy(
+                awaitingPermission = false,
+                error = "No se pudo abrir el ajuste de instalación de apps desconocidas" +
+                    (detail?.let { d -> ": $d" } ?: ".")
+            )
+        }
+    }
+}
