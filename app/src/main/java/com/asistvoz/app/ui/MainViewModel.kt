@@ -15,7 +15,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.FreeRecognizerRecorder
-import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
@@ -174,19 +173,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val intent = Intent(app, VoiceListenerService::class.java)
                 .setAction(VoiceListenerService.ACTION_STOP)
             runCatching { app.startService(intent) }
-        }
-    }
-
-    /**
-     * Si la escucha quedó pausada para una llamada, se reanuda automáticamente
-     * al volver a primer plano la AsistVoz (o al pulsar «Reanudar escucha» en
-     * la notificación, que usa directamente ACTION_RESUME en el servicio).
-     */
-    fun resumeListeningIfPaused() {
-        if (VoiceStateStore.state.value.status == ListenerStatus.PAUSED &&
-            _modelState.value.isReady
-        ) {
-            startListening()
         }
     }
 

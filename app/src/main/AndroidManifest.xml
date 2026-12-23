@@ -10,9 +10,6 @@
     <!-- Llamadas -->
     <uses-permission android:name="android.permission.CALL_PHONE" />
 
-    <!-- Búsqueda de contactos para llamadas por WhatsApp -->
-    <uses-permission android:name="android.permission.READ_CONTACTS" />
-
     <!-- Permite mostrar avisos (Toast) y abrir WhatsApp desde el servicio en segundo plano -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 

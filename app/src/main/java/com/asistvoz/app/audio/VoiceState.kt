@@ -9,7 +9,6 @@ enum class ListenerStatus {
     STOPPED,
     LOADING,
     LISTENING,
-    PAUSED,
     ERROR
 }
 
@@ -69,18 +68,6 @@ object VoiceStateStore {
         it.copy(status = ListenerStatus.ERROR, errorMessage = message)
     }
 
-    fun setPaused() = _state.update {
-        if (it.status == ListenerStatus.LISTENING || it.status == ListenerStatus.LOADING) {
-            it.copy(
-                status = ListenerStatus.PAUSED,
-                errorMessage = null,
-                feedback = "Escucha pausada para la llamada. Micrófono liberado."
-            )
-        } else {
-            it
-        }
-    }
-
     fun setLastPhrase(text: String) = _state.update {
         if (it.lastPhrase == text) it else it.copy(lastPhrase = text)
     }
@@ -92,7 +79,6 @@ object VoiceStateStore {
     // Alias usados por VoiceListenerService.
     fun markLoading() = setLoading()
     fun markListening() = setListening()
-    fun markPaused() = setPaused()
     fun markStopped() = setStopped()
     fun markError(message: String) = setError(message)
     fun setActionFeedback(text: String) = setFeedback(text)

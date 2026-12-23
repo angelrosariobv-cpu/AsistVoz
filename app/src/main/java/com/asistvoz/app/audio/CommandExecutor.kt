@@ -12,8 +12,6 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
-import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.asistvoz.app.data.ActionType
@@ -24,8 +22,7 @@ import com.asistvoz.app.data.VoiceCommand
  * para mostrarlo como feedback en la UI (también en caso de error).
  *
  * La reproducción de audio se prepara en el hilo principal con prepareAsync()
- * para no bloquear el hilo de reconocimiento y para que los callbacks de
- * MediaPlayer funcionen correctamente.
+ * para que los callbacks de MediaPlayer funcionen correctamente.
  */
 class CommandExecutor(context: Context) {
 
@@ -44,7 +41,6 @@ class CommandExecutor(context: Context) {
                 ActionType.LINTERNA_ON -> setTorch(true)
                 ActionType.LINTERNA_OFF -> setTorch(false)
                 ActionType.LLAMAR_CONTACTO -> callNumber(command.value)
-                ActionType.LLAMAR_WHATSAPP -> callWhatsApp(command.value)
                 ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(command.value)
                 ActionType.ABRIR_APP -> openApp(command.value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(command.value)
@@ -95,9 +91,6 @@ class CommandExecutor(context: Context) {
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
-        // Liberar el micrófono antes de abrir el marcador/llamada.
-        pauseMicrophoneForCall()
-
         return if (canCall) {
             appContext.startActivity(
                 Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -114,80 +107,21 @@ class CommandExecutor(context: Context) {
     }
 
     /**
-     * Realiza una llamada de voz por WhatsApp.
+     * Abre directamente el chat de WhatsApp con el número guardado.
      *
-     * WhatsApp expone una fila en ContactsContract.Data con MIME
-     * "vnd.android.cursor.item/vnd.com.whatsapp.voip.call" por cada contacto
-     * que permite llamadas VoIP. El _ID de esa fila es el DATA_ID que se añade
-     * a Data.CONTENT_URI para abrir la llamada.
+     * Si el número ya incluye el código de país de Panamá (507) o supera los
+     * 8 dígitos (se asume que ya trae otro código de país), se conserva tal
+     * cual. Si es un número local de 8 dígitos o menos, se le antepone 507.
      */
-    private fun callWhatsApp(rawValue: String): String {
-        val targetDigits = normalizePhoneDigits(rawValue)
-        if (targetDigits.isEmpty()) {
+    private fun openWhatsAppChat(rawValue: String): String {
+        val digits = normalizePhoneDigits(rawValue)
+        if (digits.isEmpty()) {
             val message = "El comando de WhatsApp no tiene un número de teléfono válido."
             showToast(message)
             return message
         }
 
-        if (ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.READ_CONTACTS
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            val message = "No se encontró el contacto en WhatsApp. " +
-                "Concede el permiso de contactos para buscar contactos de WhatsApp."
-            showToast(message)
-            return message
-        }
-
-        val dataId = findWhatsAppCallDataId(targetDigits)
-        if (dataId == null) {
-            val message = "No se encontró el contacto en WhatsApp."
-            showToast(message)
-            return message
-        }
-
-        // Depuración visible: confirma el DATA_ID exacto antes de abrir WhatsApp.
-        showToast("WhatsApp dataId: $dataId", Toast.LENGTH_SHORT)
-
-        // CRÍTICO: pausar Vosk y liberar el AudioRecord antes de abrir WhatsApp;
-        // si el micrófono sigue retenido, HyperOS/WhatsApp no conecta la llamada VoIP.
-        pauseMicrophoneForCall()
-
-        return try {
-            val uri = Uri.withAppendedPath(ContactsContract.Data.CONTENT_URI, dataId)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, WHATSAPP_CALL_MIME)
-                setPackage(WHATSAPP_PACKAGE)
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP
-                )
-            }
-            appContext.startActivity(intent)
-            "Llamando por WhatsApp (dataId $dataId)…"
-        } catch (e: Exception) {
-            val message = "No se encontró el contacto en WhatsApp o no se pudo iniciar la llamada."
-            showToast(message)
-            message
-        }
-    }
-
-    /**
-     * Respaldo fiable: abre el chat de WhatsApp con el número formado por
-     * 507 + los últimos 8 dígitos del número guardado.
-     */
-    private fun openWhatsAppChat(rawValue: String): String {
-        val digits = normalizePhoneDigits(rawValue)
-        if (digits.isEmpty()) {
-            val message = "El comando de chat de WhatsApp no tiene un número de teléfono válido."
-            showToast(message)
-            return message
-        }
-
-        val last8 = digits.takeLast(PARTIAL_MATCH_DIGITS)
-        val phone = "507$last8"
+        val phone = buildWhatsAppPhone(digits)
         val uri = Uri.parse("https://api.whatsapp.com/send?phone=$phone")
         val intent = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage(WHATSAPP_PACKAGE)
@@ -195,101 +129,30 @@ class CommandExecutor(context: Context) {
         }
         return try {
             appContext.startActivity(intent)
-            "Abriendo chat de WhatsApp…"
+            "Abriendo contacto de WhatsApp…"
         } catch (e: Exception) {
-            val message = "No se pudo abrir el chat de WhatsApp. Comprueba que WhatsApp esté instalado."
+            val message = "No se pudo abrir WhatsApp. Comprueba que esté instalado."
             showToast(message)
             message
         }
     }
 
-    /**
-     * Busca estrictamente en ContactsContract.Data las filas de llamada VoIP
-     * de WhatsApp (MIMETYPE = WHATSAPP_CALL_MIME) y devuelve el _ID (DATA_ID)
-     * cuya número coincide con [targetDigits]. Se compara el número completo y,
-     * si no hay coincidencia exacta, los últimos 8 dígitos de ambos números.
-     */
-    private fun findWhatsAppCallDataId(targetDigits: String): String? {
-        val targetSuffix = targetDigits.takeLast(PARTIAL_MATCH_DIGITS)
-        val projection = arrayOf(
-            ContactsContract.Data._ID,
-            ContactsContract.CommonDataKinds.Phone.NUMBER
-        )
-        val selection = "${ContactsContract.Data.MIMETYPE} = ?"
-        val selectionArgs = arrayOf(WHATSAPP_CALL_MIME)
-
-        return try {
-            appContext.contentResolver.query(
-                ContactsContract.Data.CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                null
-            )?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(ContactsContract.Data._ID)
-                val numberIndex = cursor.getColumnIndexOrThrow(
-                    ContactsContract.CommonDataKinds.Phone.NUMBER
-                )
-                var suffixMatch: String? = null
-
-                while (cursor.moveToNext()) {
-                    val dataId = cursor.getLong(idIndex).toString()
-                    val rowDigits = normalizePhoneDigits(cursor.getString(numberIndex).orEmpty())
-                    if (rowDigits.isEmpty()) continue
-
-                    if (rowDigits == targetDigits) {
-                        return@use dataId
-                    }
-                    if (suffixMatch == null &&
-                        rowDigits.takeLast(PARTIAL_MATCH_DIGITS) == targetSuffix
-                    ) {
-                        suffixMatch = dataId
-                    }
-                }
-                suffixMatch
-            }
-        } catch (e: SecurityException) {
-            null
-        } catch (e: Exception) {
-            null
-        }
-    }
-
-    /**
-     * Pide a VoiceListenerService que pause Vosk y cierre AudioRecord, espera
-     * a que el micrófono quede libre y deja un margen de 300 ms antes de que el
-     * comando abra la app de llamadas. Debe ejecutarse fuera del hilo de audio
-     * del servicio (la cola de comandos de VoiceListenerService lo garantiza).
-     */
-    private fun pauseMicrophoneForCall() {
-        VoiceListenerService.pauseForCall(appContext)
-
-        val deadline = SystemClock.elapsedRealtime() + MAX_MIC_RELEASE_WAIT_MS
-        while (!VoiceListenerService.isMicrophoneReleased() &&
-            SystemClock.elapsedRealtime() < deadline
+    private fun buildWhatsAppPhone(rawDigits: String): String {
+        return if (rawDigits.startsWith(PANAMA_COUNTRY_CODE) ||
+            rawDigits.length > WHATSAPP_LOCAL_DIGITS
         ) {
-            try {
-                Thread.sleep(MIC_POLL_INTERVAL_MS)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return
-            }
-        }
-
-        // Margen de seguridad tras liberar el micrófono (AudioRecord + Vosk).
-        try {
-            Thread.sleep(MIC_RELEASE_MARGIN_MS)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
+            rawDigits
+        } else {
+            "$PANAMA_COUNTRY_CODE$rawDigits"
         }
     }
 
     private fun normalizePhoneDigits(raw: String): String =
         raw.filter { it.isDigit() }
 
-    private fun showToast(message: String, duration: Int = Toast.LENGTH_LONG) {
+    private fun showToast(message: String) {
         mainHandler.post {
-            Toast.makeText(appContext, message, duration).show()
+            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -367,11 +230,7 @@ class CommandExecutor(context: Context) {
 
     companion object {
         private const val WHATSAPP_PACKAGE = "com.whatsapp"
-        private const val WHATSAPP_CALL_MIME =
-            "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
-        private const val PARTIAL_MATCH_DIGITS = 8
-        private const val MIC_RELEASE_MARGIN_MS = 300L
-        private const val MAX_MIC_RELEASE_WAIT_MS = 1500L
-        private const val MIC_POLL_INTERVAL_MS = 25L
+        private const val PANAMA_COUNTRY_CODE = "507"
+        private const val WHATSAPP_LOCAL_DIGITS = 8
     }
 }

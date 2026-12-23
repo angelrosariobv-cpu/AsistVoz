@@ -6,7 +6,4 @@
     <string name="notification_title">AsistVoz está escuchando</string>
     <string name="notification_text">Di uno de tus comandos. Toca «Detener» para pausar.</string>
     <string name="notification_stop">Detener</string>
-    <string name="notification_paused_title">AsistVoz en pausa</string>
-    <string name="notification_paused_text">Micrófono liberado para la llamada. Toca «Reanudar escucha» para volver a escuchar.</string>
-    <string name="notification_resume">Reanudar escucha</string>
 </resources>

@@ -73,7 +73,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
-import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
@@ -138,16 +137,6 @@ fun MainScreen(viewModel: MainViewModel) {
     ) { granted ->
         if (!granted) {
             viewModel.showMessage("Sin permiso de llamadas: los comandos de llamada abrirán el marcador.")
-        }
-    }
-
-    val contactsPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            viewModel.showMessage(
-                "Sin permiso de contactos: no se podrán buscar contactos de WhatsApp."
-            )
         }
     }
 
@@ -219,12 +208,6 @@ fun MainScreen(viewModel: MainViewModel) {
                 ) {
                     add(Manifest.permission.POST_NOTIFICATIONS)
                 }
-                if (commands.any { it.action == ActionType.LLAMAR_WHATSAPP } &&
-                    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    add(Manifest.permission.READ_CONTACTS)
-                }
             }
             if (missing.isEmpty()) {
                 viewModel.startListening()
@@ -286,20 +269,6 @@ fun MainScreen(viewModel: MainViewModel) {
             iconBackground = colors.primary.copy(alpha = 0.14f),
             showSpinner = true,
             enabled = true
-        )
-
-        voice.status == ListenerStatus.PAUSED -> ListeningVisual(
-            title = "Escucha pausada",
-            subtitle = "Micrófono liberado para la llamada. Toca para reanudar.",
-            container = colors.surface,
-            content = colors.onSurface,
-            icon = Icons.Default.Mic,
-            iconTint = colors.primary,
-            iconBackground = colors.primary.copy(alpha = 0.14f),
-            showSpinner = false,
-            enabled = true,
-            badge = "Se reanuda al volver a AsistVoz",
-            borderColor = colors.primary.copy(alpha = 0.55f)
         )
 
         voice.status == ListenerStatus.ERROR -> ListeningVisual(
@@ -486,9 +455,6 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             onRequestCallPermission = {
                 callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
-            },
-            onRequestContactsPermission = {
-                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
             }
         )
     }
@@ -847,8 +813,6 @@ private fun LastPhraseCard(
         hasPhrase && isUnknown -> "Vosk oyó algo que no coincide con tus frases. Prueba a decirlo más cerca del micrófono."
         status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
         status == ListenerStatus.LOADING -> "La tarjeta se actualizará en cuanto Vosk reconozca algo."
-        status == ListenerStatus.PAUSED ->
-            "Escucha pausada para la llamada. Se reanudará al volver a AsistVoz o al tocar «Reanudar escucha»."
         else -> "Activa la escucha para empezar a probar tus comandos."
     }
 

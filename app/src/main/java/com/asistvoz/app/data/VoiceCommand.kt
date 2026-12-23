@@ -26,7 +26,13 @@ data class VoiceCommand(
     companion object {
         fun fromJson(json: JSONObject): VoiceCommand? {
             val actionName = json.optString("action")
-            val action = ActionType.entries.firstOrNull { it.name == actionName } ?: return null
+            // Compatibilidad: versiones anteriores guardaban LLAMAR_WHATSAPP.
+            // Ahora se unifica en ABRIR_CHAT_WHATSAPP sin borrar el comando.
+            val action = if (actionName == "LLAMAR_WHATSAPP") {
+                ActionType.ABRIR_CHAT_WHATSAPP
+            } else {
+                ActionType.entries.firstOrNull { it.name == actionName }
+            } ?: return null
             val array = json.optJSONArray("phrases") ?: return null
             val phrases = LinkedHashSet<String>()
             for (i in 0 until array.length()) {

@@ -67,8 +67,7 @@ fun CommandEditorDialog(
     command: VoiceCommand?,
     onDismiss: () -> Unit,
     onSave: (VoiceCommand) -> Unit,
-    onRequestCallPermission: () -> Unit,
-    onRequestContactsPermission: () -> Unit
+    onRequestCallPermission: () -> Unit
 ) {
     val context = LocalContext.current
     var phrasesText by remember(command?.id) {
@@ -110,7 +109,7 @@ fun CommandEditorDialog(
         val finalValue: String
         when (action) {
             ActionType.LINTERNA_ON, ActionType.LINTERNA_OFF -> finalValue = ""
-            ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP, ActionType.ABRIR_CHAT_WHATSAPP -> {
+            ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP -> {
                 finalValue = value.trim()
                 if (finalValue.none { it.isDigit() }) {
                     valueError = "Escribe un número de teléfono válido."
@@ -144,7 +143,6 @@ fun CommandEditorDialog(
         onSave(saved)
         when (action) {
             ActionType.LLAMAR_CONTACTO -> onRequestCallPermission()
-            ActionType.LLAMAR_WHATSAPP -> onRequestContactsPermission()
             else -> Unit
         }
     }
@@ -291,7 +289,6 @@ fun CommandEditorDialog(
                                             valueError = null
                                             when (option) {
                                                 ActionType.LLAMAR_CONTACTO -> onRequestCallPermission()
-                                                ActionType.LLAMAR_WHATSAPP -> onRequestContactsPermission()
                                                 else -> Unit
                                             }
                                         }
@@ -314,8 +311,7 @@ fun CommandEditorDialog(
                             )
                         }
 
-                        ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP, ActionType.ABRIR_CHAT_WHATSAPP -> {
-                            val isWhatsAppCall = action == ActionType.LLAMAR_WHATSAPP
+                        ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP -> {
                             val isWhatsAppChat = action == ActionType.ABRIR_CHAT_WHATSAPP
                             OutlinedTextField(
                                 value = value,
@@ -332,13 +328,10 @@ fun CommandEditorDialog(
                                 supportingText = {
                                     Text(
                                         valueError
-                                            ?: when {
-                                                isWhatsAppCall ->
-                                                    "Se buscará este número en tus contactos de WhatsApp. Se pedirá permiso para leer contactos."
-                                                isWhatsAppChat ->
-                                                    "Abrirá el chat de WhatsApp con 507 + los últimos 8 dígitos del número. No necesita permisos de contactos."
-                                                else ->
-                                                    "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
+                                            ?: if (isWhatsAppChat) {
+                                                "Abrirá el chat de WhatsApp del número. Conserva el código de país si lo incluye; si no, usa 507."
+                                            } else {
+                                                "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
                                             }
                                     )
                                 },
