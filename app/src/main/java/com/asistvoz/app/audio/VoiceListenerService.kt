@@ -29,7 +29,7 @@ import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.buildAliasDescriptions
-import com.asistvoz.app.data.buildExpandedLookup
+import com.asistvoz.app.data.buildExpandedCommandMap
 import com.asistvoz.app.data.buildGrammarFromLookup
 import com.asistvoz.app.data.countSlangAliases
 import org.json.JSONObject
@@ -84,6 +84,7 @@ class VoiceListenerService : Service() {
     private var activeRecognizer: Recognizer? = null
     private var activeLookup: Map<String, VoiceCommand> = emptyMap()
     private var activeAliasDescriptions: Map<String, String> = emptyMap()
+    private var activeMaxCommandWords: Int = 0
     private var loadedRevision: Long = -1L
     private var sessionGeneration: Long = 0L
     private val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
@@ -95,7 +96,8 @@ class VoiceListenerService : Service() {
         val grammarJson: String,
         val stats: GrammarStats,
         val freeMode: Boolean,
-        val aliasDescriptions: Map<String, String>
+        val aliasDescriptions: Map<String, String>,
+        val maxCommandWords: Int
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -183,6 +185,7 @@ class VoiceListenerService : Service() {
                     loadedModel = null
                     activeLookup = emptyMap()
                     activeAliasDescriptions = emptyMap()
+                    activeMaxCommandWords = 0
                     isRunning = false
                     done.countDown()
                 }
@@ -329,7 +332,7 @@ class VoiceListenerService : Service() {
         val commands = CommandRepository.loadCommands(appContext)
         val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
         val freeMode = RecognitionModeRepository.isFreeMode(appContext)
-        val lookup = buildExpandedLookup(commands, slangEntries)
+        val lookup = buildExpandedCommandMap(commands, slangEntries)
         val grammarJson = buildGrammarFromLookup(lookup)
         val stats = GrammarStats(
             phraseCount = lookup.size,
@@ -342,7 +345,10 @@ class VoiceListenerService : Service() {
             grammarJson = grammarJson,
             stats = stats,
             freeMode = freeMode,
-            aliasDescriptions = buildAliasDescriptions(commands, slangEntries)
+            aliasDescriptions = buildAliasDescriptions(commands, slangEntries),
+            maxCommandWords = lookup.keys.maxOfOrNull { phrase ->
+                phrase.split(' ').count { it.isNotEmpty() }
+            } ?: 0
         )
     }
 
@@ -447,6 +453,7 @@ class VoiceListenerService : Service() {
         speechService = speech
         activeLookup = snapshot.lookup
         activeAliasDescriptions = snapshot.aliasDescriptions
+        activeMaxCommandWords = snapshot.maxCommandWords
         VoiceStateStore.setActiveGrammar(
             snapshot.grammarJson,
             snapshot.stats,
@@ -549,9 +556,11 @@ class VoiceListenerService : Service() {
 
     /**
      * Se invoca únicamente desde onResult (resultado final tras silencio).
-     * Compara la frase normalizada de forma exacta contra el mapa expandido
-     * (frases originales + variantes con alias). Nunca usa contains ni se
-     * ejecuta desde onPartialResult.
+     * Exige coincidencia EXACTA de toda la frase normalizada contra el mapa
+     * centralizado buildExpandedCommandMap (frases originales + variantes con
+     * alias del SlangDictionary). Nunca usa búsqueda parcial/contains para
+     * comandos, ignora cualquier resultado con [unk] y descarta frases con más
+     * palabras que cualquier frase/comando conocido.
      */
     private fun processFinalText(rawText: String) {
         val display = displayText(rawText)
@@ -566,27 +575,44 @@ class VoiceListenerService : Service() {
             // Vosk oyó voz pero la descartó: no se ejecuta nada.
             VoiceStateStore.setLastPhrase("[unk]")
             VoiceStateStore.setAliasMatch("")
-            return
-        }
-
-        // Ruido demasiado corto: no ejecutar ningún comando.
-        if (normalized.length < MIN_COMMAND_LENGTH) {
-            VoiceStateStore.setAliasMatch("")
+            VoiceStateStore.setNoMatchMessage("")
             return
         }
 
         VoiceStateStore.setLastPhrase(display)
 
-        // Búsqueda exacta en el mapa expandido completo (frases originales +
-        // todas las variantes generadas por el SlangDictionary). Funciona igual
-        // con gramática restringida y en Modo libre (sin gramática).
-        val command = activeLookup[normalized]
-        if (command == null) {
-            Log.d(LOG_TAG, "Sin comando para frase normalizada: «$normalized»")
+        // Ruido demasiado corto: no ejecutar ningún comando.
+        if (normalized.length < MIN_COMMAND_LENGTH) {
             VoiceStateStore.setAliasMatch("")
+            VoiceStateStore.setNoMatchMessage("Sin comando para: '$normalized'")
             return
         }
 
+        val words = normalized.split(' ').filter { it.isNotEmpty() }
+        val tooManyWords = words.size > activeMaxCommandWords
+
+        // Coincidencia exacta de la frase completa. Si el usuario dijo una
+        // oración larga que solo contiene una palabra de comando, no hay clave
+        // en el mapa y se ignora por completo.
+        val command = if (tooManyWords) null else activeLookup[normalized]
+        if (command == null) {
+            val reason = if (tooManyWords) {
+                "Sin comando para: '$normalized' (${words.size} palabras; máximo $activeMaxCommandWords)"
+            } else {
+                "Sin comando para: '$normalized'"
+            }
+            VoiceStateStore.setAliasMatch("")
+            VoiceStateStore.setNoMatchMessage(reason)
+            Log.d(
+                LOG_TAG,
+                "Sin comando exacto para «$normalized» " +
+                    "(palabras=${words.size}, max=$activeMaxCommandWords, " +
+                    "claves=${activeLookup.size})"
+            )
+            return
+        }
+
+        VoiceStateStore.setNoMatchMessage("")
         val now = SystemClock.elapsedRealtime()
         val lastExecution = lastExecutionByAction[command.action]
         if (lastExecution != null && now - lastExecution < COOLDOWN_MS) {

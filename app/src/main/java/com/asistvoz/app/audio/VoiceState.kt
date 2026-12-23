@@ -29,7 +29,8 @@ data class VoiceState(
     val grammarStats: GrammarStats = GrammarStats(),
     val activeGrammarJson: String = "",
     val freeMode: Boolean = false,
-    val aliasMatch: String = ""
+    val aliasMatch: String = "",
+    val noMatchMessage: String = ""
 ) {
     val isActive: Boolean
         get() = status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING
@@ -53,7 +54,12 @@ object VoiceStateStore {
     }
 
     fun setLoading() = _state.update {
-        it.copy(status = ListenerStatus.LOADING, errorMessage = null, feedback = "")
+        it.copy(
+            status = ListenerStatus.LOADING,
+            errorMessage = null,
+            feedback = "",
+            noMatchMessage = ""
+        )
     }
 
     fun setListening() = _state.update {
@@ -79,6 +85,10 @@ object VoiceStateStore {
 
     fun setAliasMatch(text: String) = _state.update {
         if (it.aliasMatch == text) it else it.copy(aliasMatch = text)
+    }
+
+    fun setNoMatchMessage(text: String) = _state.update {
+        if (it.noMatchMessage == text) it else it.copy(noMatchMessage = text)
     }
 
     fun setFeedback(text: String) = _state.update {

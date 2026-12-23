@@ -410,6 +410,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     LastPhraseCard(
                         lastPhrase = voice.lastPhrase,
                         aliasMatch = voice.aliasMatch,
+                        noMatchMessage = voice.noMatchMessage,
                         status = voice.status,
                         grammarStats = voice.grammarStats,
                         freeMode = voice.freeMode,
@@ -958,6 +959,7 @@ private fun FeedbackCard(feedback: String, aliasMatch: String = "") {
 private fun LastPhraseCard(
     lastPhrase: String,
     aliasMatch: String,
+    noMatchMessage: String,
     status: ListenerStatus,
     grammarStats: GrammarStats,
     freeMode: Boolean,
@@ -966,6 +968,7 @@ private fun LastPhraseCard(
     val hasPhrase = lastPhrase.isNotBlank()
     val isUnknown = lastPhrase == "[unk]" || lastPhrase == "(no reconocido)"
     val helper = when {
+        hasPhrase && !isUnknown && noMatchMessage.isNotBlank() -> noMatchMessage
         hasPhrase && !isUnknown -> "Así es como Vosk está entendiendo tu voz."
         hasPhrase && isUnknown -> "Vosk oyó voz pero no coincidió con ninguna frase de la gramática."
         status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
@@ -1739,7 +1742,7 @@ private fun DictionaryInfoCard() {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Cuando una palabra de tus comandos coincide con una entrada, AsistVoz genera variantes con cada alias y las añade al mapa de búsqueda y a la gramática de Vosk apuntando al mismo comando. Si la escucha está activa, la gramática se recarga en caliente.\n\nLímites: 12 alias por palabra y 24 variantes por frase. Todos los comandos y alias se incluyen sin tope global de frases.",
+                text = "La misma función (buildExpandedCommandMap) crea el mapa frase → comando para generar la gramática de Vosk y para buscar la acción exacta en onResult, tanto en modo gramática como en modo libre. Si una palabra de tus frases coincide con una entrada, se generan todas las variantes con TODOS sus alias apuntando al mismo comando. Al guardar cambios, la gramática se recarga en caliente.\n\nSin topes de alias ni de frases. Solo se ejecuta una coincidencia exacta de toda la frase; las oraciones largas que solo contienen una palabra de comando se ignoran.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

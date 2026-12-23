@@ -2,16 +2,12 @@ package com.asistvoz.app.data
 
 import org.json.JSONArray
 
-/** Límites para que la gramática de Vosk no crezca sin control. */
-internal const val MAX_ALIASES_PER_WORD = 12
-internal const val MAX_VARIANTS_PER_PHRASE = 24
-
 /**
  * Resumen visible de la gramática activa:
  * - [phraseCount]: frases totales incluidas en el JSON de Vosk (originales +
  *   variantes con alias, sin contar "[unk]").
- * - [aliasCount]: alias efectivos del diccionario de jerga (hasta 12 por
- *   palabra, igual que los que se usan al expandir la gramática).
+ * - [aliasCount]: alias efectivos del diccionario de jerga (todos los alias
+ *   guardados que se usan al expandir la gramática).
  */
 data class GrammarStats(
     val phraseCount: Int = 0,
@@ -26,8 +22,8 @@ data class GrammarPreview(
 
 /**
  * Normaliza el diccionario de jerga a un mapa palabra -> alias utilizables.
- * Los alias vacíos, duplicados o iguales a la propia palabra se descartan y
- * se aplica el límite [MAX_ALIASES_PER_WORD] por palabra.
+ * Los alias vacíos, duplicados o iguales a la propia palabra se descartan;
+ * se conservan TODOS los alias guardados, sin recorte por palabra.
  */
 internal fun buildSlangAliasIndex(slangEntries: List<SlangEntry>): Map<String, List<String>> {
     val slangByWord = LinkedHashMap<String, List<String>>()
@@ -39,7 +35,6 @@ internal fun buildSlangAliasIndex(slangEntries: List<SlangEntry>): Map<String, L
             .map { TextNormalizer.normalizePhrase(it) }
             .filter { it.isNotEmpty() && it != word }
             .distinct()
-            .take(MAX_ALIASES_PER_WORD)
             .toList()
         if (aliases.isNotEmpty()) {
             slangByWord[word] = aliases
@@ -70,7 +65,7 @@ internal fun expandedAliasPhrases(
         .map { TextNormalizer.normalizePhrase(it) }
         .filter { it.isNotEmpty() }
         .toSet()
-    val lookup = buildExpandedLookup(listOf(command), slangEntries)
+    val lookup = buildExpandedCommandMap(listOf(command), slangEntries)
     return lookup.keys.filter { it !in originals }
 }
 
@@ -84,7 +79,7 @@ internal fun buildAliasDescriptions(
 ): Map<String, String> {
     val slangByWord = buildSlangAliasIndex(slangEntries)
     if (slangByWord.isEmpty()) return emptyMap()
-    val lookup = buildExpandedLookup(commands, slangEntries)
+    val lookup = buildExpandedCommandMap(commands, slangEntries)
     val descriptions = LinkedHashMap<String, String>()
 
     for (command in commands) {
@@ -115,7 +110,7 @@ internal fun buildGrammarPreview(
     commands: List<VoiceCommand>,
     slangEntries: List<SlangEntry>
 ): GrammarPreview {
-    val lookup = buildExpandedLookup(commands, slangEntries)
+    val lookup = buildExpandedCommandMap(commands, slangEntries)
     return GrammarPreview(
         grammarJson = buildGrammarFromLookup(lookup),
         stats = GrammarStats(
@@ -126,54 +121,50 @@ internal fun buildGrammarPreview(
 }
 
 /**
- * Construye el mapa frase normalizada -> comando incluyendo las variantes
- * generadas con el diccionario de jerga.
+ * Función ÚNICA y centralizada que construye el mapa completo
+ * `fraseNormalizada -> VoiceCommand`. Se usa tanto para generar el JSON de
+ * gramática de Vosk como para buscar la acción exacta en onResult (modo
+ * gramática y modo libre), de modo que ambos lados siempre coinciden.
  *
- * Para cada frase de cada comando, si alguno de sus tokens coincide con
- * `SlangEntry.word`, se generan todas las combinaciones sustituyendo ese token
- * por cada alias (producto cartesiano si hay varias palabras de jerga en la
- * misma frase). Todas las variantes apuntan al comando original.
+ * 1. Normaliza todo (minúsculas, sin tildes, sin puntuación, trim y espacios
+ *    simples) con [TextNormalizer].
+ * 2. Inserta cada frase normalizada de cada comando: frase -> comando.
+ * 3. Por cada entrada `(palabra, alias)` del SlangDictionary, si la frase
+ *    normalizada es igual a la palabra o la contiene como palabra completa
+ *    (token exacto), genera la variante reemplazando esa palabra completa por
+ *    cada alias y la inserta en el mismo mapa (variante -> comando).
  *
- * Ejemplo: comando "apagate xuxa" + jerga "xuxa" -> ["chucha", "sucha"]
- * produce las entradas "apagate chucha" y "apagate sucha" en el mapa, que
- * también se incluyen en el JSON de gramática de Vosk.
- *
- * Las frases originales siempre se incluyen primero y TODAS las variantes
- * generadas se conservan: no existe un tope global de frases que pueda dejar
- * fuera el alias de un comando (por ejemplo «cueco → chueco»). No hay tope
- * global de frases: el mapa de búsqueda y la gramática de Vosk son siempre el
- * mapa expandido completo. Solo se aplican [MAX_VARIANTS_PER_PHRASE]
- * variantes por frase y [MAX_ALIASES_PER_WORD] alias por palabra.
+ * No hay tope global ni tope de variantes por frase: todas las variantes se
+ * conservan. Ejemplo: comando "cueco" + jerga "cueco" -> ["chueco"] produce
+ * "cueco" -> comando y "chueco" -> comando.
  */
-internal fun buildExpandedLookup(
+internal fun buildExpandedCommandMap(
     commands: List<VoiceCommand>,
     slangEntries: List<SlangEntry>
 ): Map<String, VoiceCommand> {
     val lookup = LinkedHashMap<String, VoiceCommand>()
-    val slangByWord = buildSlangAliasIndex(slangEntries)
 
-    // 1) Todas las frases originales, sin límite, para no perder comandos.
-    for (command in commands) {
-        for (phrase in command.phrases) {
-            val normalized = TextNormalizer.normalizePhrase(phrase)
-            if (normalized.isNotEmpty()) lookup.putIfAbsent(normalized, command)
-        }
-    }
-
-    if (slangByWord.isEmpty()) return lookup
-
-    // 2) Variantes con alias de todos los comandos, sin tope global.
+    // Frases normalizadas de todos los comandos (en orden, sin duplicados).
+    val normalizedPhrases = ArrayList<Pair<String, VoiceCommand>>()
     for (command in commands) {
         for (phrase in command.phrases) {
             val normalized = TextNormalizer.normalizePhrase(phrase)
             if (normalized.isEmpty()) continue
-            val tokens = normalized.split(' ')
-            if (tokens.none { it in slangByWord }) continue
+            normalizedPhrases.add(normalized to command)
+            lookup.putIfAbsent(normalized, command)
+        }
+    }
 
-            for (variant in expandPhraseVariants(tokens, slangByWord)) {
-                if (variant.phrase == normalized) continue
-                lookup.putIfAbsent(variant.phrase, command)
-            }
+    val slangByWord = buildSlangAliasIndex(slangEntries)
+    if (slangByWord.isEmpty()) return lookup
+
+    // Variantes con alias para todas las frases, sin recortes.
+    for ((normalized, command) in normalizedPhrases) {
+        val tokens = normalized.split(' ')
+        if (tokens.none { it in slangByWord }) continue
+        for (variant in expandPhraseVariants(tokens, slangByWord)) {
+            if (variant.phrase == normalized) continue
+            lookup.putIfAbsent(variant.phrase, command)
         }
     }
 
@@ -212,7 +203,6 @@ private fun expandPhraseVariants(
     val results = LinkedHashMap<String, ExpandedVariant>()
 
     fun backtrack(index: Int, currentWords: List<String>, usedAliases: List<String>) {
-        if (results.size >= MAX_VARIANTS_PER_PHRASE) return
         if (index == optionsPerToken.size) {
             val phrase = TextNormalizer.normalizePhrase(currentWords.joinToString(" "))
             if (phrase.isNotEmpty()) {
@@ -221,7 +211,6 @@ private fun expandPhraseVariants(
             return
         }
         for (option in optionsPerToken[index]) {
-            if (results.size >= MAX_VARIANTS_PER_PHRASE) return
             val nextWords = currentWords + option.text
             val nextAliases = if (option.alias != null) usedAliases + option.alias else usedAliases
             backtrack(index + 1, nextWords, nextAliases)
