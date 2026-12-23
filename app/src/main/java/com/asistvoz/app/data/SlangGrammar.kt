@@ -3,7 +3,6 @@ package com.asistvoz.app.data
 import org.json.JSONArray
 
 /** Límites para que la gramática de Vosk no crezca sin control. */
-internal const val MAX_GRAMMAR_PHRASES = 400
 internal const val MAX_ALIASES_PER_WORD = 12
 internal const val MAX_VARIANTS_PER_PHRASE = 24
 
@@ -87,60 +86,28 @@ internal fun buildAliasDescriptions(
     if (slangByWord.isEmpty()) return emptyMap()
     val lookup = buildExpandedLookup(commands, slangEntries)
     val descriptions = LinkedHashMap<String, String>()
-    for ((phrase, command) in lookup) {
-        if (command.phrases.any { TextNormalizer.normalizePhrase(it) == phrase }) continue
-        val description = describeAliasUsage(phrase, command, slangByWord) ?: continue
-        descriptions[phrase] = description
+
+    for (command in commands) {
+        val originalPhrases = command.phrases
+            .map { TextNormalizer.normalizePhrase(it) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        for (original in originalPhrases) {
+            val tokens = original.split(' ')
+            if (tokens.none { it in slangByWord }) continue
+            for (variant in expandPhraseVariants(tokens, slangByWord)) {
+                if (variant.usedAliases.isEmpty() || variant.phrase == original) continue
+                if (variant.phrase in originalPhrases) continue
+                // Solo describimos variantes que realmente apuntan a este comando
+                // en el mapa final (las frases originales tienen prioridad).
+                if (lookup[variant.phrase] != command) continue
+                if (variant.phrase in descriptions) continue
+                val aliases = variant.usedAliases.distinct().joinToString(", ")
+                descriptions[variant.phrase] = "\"$aliases\" → ejecutó \"$original\""
+            }
+        }
     }
     return descriptions
-}
-
-private fun describeAliasUsage(
-    recognized: String,
-    command: VoiceCommand,
-    slangByWord: Map<String, List<String>>
-): String? {
-    val recognizedTokens = recognized.split(' ')
-    for (rawPhrase in command.phrases) {
-        val original = TextNormalizer.normalizePhrase(rawPhrase)
-        if (original.isEmpty() || original == recognized) continue
-        val tokens = original.split(' ').toMutableList()
-        if (tokens.size != recognizedTokens.size) continue
-        val usedAliases = mutableListOf<String>()
-        var attempts = 0
-
-        fun search(index: Int): Boolean {
-            if (++attempts > 2000) return false
-            if (index == tokens.size) {
-                return usedAliases.isNotEmpty() &&
-                    tokens.joinToString(" ") == recognized
-            }
-            val originalToken = tokens[index]
-            val aliases = slangByWord[originalToken]
-            if (aliases != null) {
-                for (alias in aliases) {
-                    val previous = tokens[index]
-                    tokens[index] = alias
-                    usedAliases.add(alias)
-                    if (search(index + 1)) return true
-                    usedAliases.removeAt(usedAliases.lastIndex)
-                    tokens[index] = previous
-                }
-                // También puede que otra palabra de la frase sea la que cambió.
-                val previous = tokens[index]
-                tokens[index] = originalToken
-                if (search(index + 1)) return true
-                tokens[index] = previous
-                return false
-            }
-            return search(index + 1)
-        }
-
-        if (search(0)) {
-            return "\"${usedAliases.joinToString(", ")}\" → ejecutó \"$original\""
-        }
-    }
-    return null
 }
 
 /** Construye el JSON exacto de gramática y su resumen desde los datos guardados. */
@@ -171,9 +138,12 @@ internal fun buildGrammarPreview(
  * produce las entradas "apagate chucha" y "apagate sucha" en el mapa, que
  * también se incluyen en el JSON de gramática de Vosk.
  *
- * Las frases originales siempre se incluyen primero. Las variantes se limitan
- * a [MAX_VARIANTS_PER_PHRASE] por frase, [MAX_ALIASES_PER_WORD] alias por
- * palabra y [MAX_GRAMMAR_PHRASES] entradas totales en la gramática.
+ * Las frases originales siempre se incluyen primero y TODAS las variantes
+ * generadas se conservan: no existe un tope global de frases que pueda dejar
+ * fuera el alias de un comando (por ejemplo «cueco → chueco»). No hay tope
+ * global de frases: el mapa de búsqueda y la gramática de Vosk son siempre el
+ * mapa expandido completo. Solo se aplican [MAX_VARIANTS_PER_PHRASE]
+ * variantes por frase y [MAX_ALIASES_PER_WORD] alias por palabra.
  */
 internal fun buildExpandedLookup(
     commands: List<VoiceCommand>,
@@ -192,19 +162,17 @@ internal fun buildExpandedLookup(
 
     if (slangByWord.isEmpty()) return lookup
 
-    // 2) Variantes con alias, respetando los límites.
-    variants@ for (command in commands) {
+    // 2) Variantes con alias de todos los comandos, sin tope global.
+    for (command in commands) {
         for (phrase in command.phrases) {
-            if (lookup.size >= MAX_GRAMMAR_PHRASES) break@variants
             val normalized = TextNormalizer.normalizePhrase(phrase)
             if (normalized.isEmpty()) continue
             val tokens = normalized.split(' ')
             if (tokens.none { it in slangByWord }) continue
 
-            for (variant in expandPhrase(tokens, slangByWord)) {
-                if (variant == normalized) continue
-                if (lookup.size >= MAX_GRAMMAR_PHRASES) break@variants
-                lookup.putIfAbsent(variant, command)
+            for (variant in expandPhraseVariants(tokens, slangByWord)) {
+                if (variant.phrase == normalized) continue
+                lookup.putIfAbsent(variant.phrase, command)
             }
         }
     }
@@ -212,34 +180,56 @@ internal fun buildExpandedLookup(
     return lookup
 }
 
-private fun expandPhrase(
+private data class ExpandedVariant(
+    val phrase: String,
+    val usedAliases: List<String>
+)
+
+private data class TokenOption(
+    val text: String,
+    val alias: String?
+)
+
+/**
+ * Genera todas las variantes de una frase sustituyendo cada token que
+ * coincide con una palabra de jerga por sus alias. Cada variante conserva la
+ * lista de alias usados para poder mostrar «"chueco" → ejecutó "cueco"».
+ */
+private fun expandPhraseVariants(
     tokens: List<String>,
     slangByWord: Map<String, List<String>>
-): List<String> {
+): List<ExpandedVariant> {
     val optionsPerToken = tokens.map { token ->
         val aliases = slangByWord[token]
-        if (aliases.isNullOrEmpty()) listOf(token) else (listOf(token) + aliases).distinct()
+        if (aliases.isNullOrEmpty()) {
+            listOf(TokenOption(token, null))
+        } else {
+            listOf(TokenOption(token, null)) +
+                aliases.distinct().map { alias -> TokenOption(alias, alias) }
+        }
     }
 
-    val results = LinkedHashSet<String>()
+    val results = LinkedHashMap<String, ExpandedVariant>()
 
-    fun backtrack(index: Int, current: MutableList<String>) {
+    fun backtrack(index: Int, currentWords: List<String>, usedAliases: List<String>) {
         if (results.size >= MAX_VARIANTS_PER_PHRASE) return
         if (index == optionsPerToken.size) {
-            val phrase = TextNormalizer.normalizePhrase(current.joinToString(" "))
-            if (phrase.isNotEmpty()) results.add(phrase)
+            val phrase = TextNormalizer.normalizePhrase(currentWords.joinToString(" "))
+            if (phrase.isNotEmpty()) {
+                results.putIfAbsent(phrase, ExpandedVariant(phrase, usedAliases.toList()))
+            }
             return
         }
         for (option in optionsPerToken[index]) {
             if (results.size >= MAX_VARIANTS_PER_PHRASE) return
-            current.add(option)
-            backtrack(index + 1, current)
-            current.removeAt(current.lastIndex)
+            val nextWords = currentWords + option.text
+            val nextAliases = if (option.alias != null) usedAliases + option.alias else usedAliases
+            backtrack(index + 1, nextWords, nextAliases)
         }
     }
 
-    backtrack(0, mutableListOf())
-    return results.toList()
+    backtrack(0, emptyList(), emptyList())
+    return results.values.toList()
 }
 
 /**

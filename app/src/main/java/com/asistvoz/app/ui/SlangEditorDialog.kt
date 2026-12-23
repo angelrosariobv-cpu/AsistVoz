@@ -429,7 +429,7 @@ fun SlangEditorDialog(
 
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Se guardan todos los alias. En la gramática se usarán hasta 12 por palabra, hasta 24 variantes por frase y 400 frases en total.",
+                        text = "Se guardan todos los alias. En la gramática se usarán hasta 12 por palabra y hasta 24 variantes por frase, sin tope global de frases.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

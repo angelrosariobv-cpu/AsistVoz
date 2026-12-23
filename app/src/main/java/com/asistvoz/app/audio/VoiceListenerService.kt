@@ -577,8 +577,12 @@ class VoiceListenerService : Service() {
 
         VoiceStateStore.setLastPhrase(display)
 
+        // Búsqueda exacta en el mapa expandido completo (frases originales +
+        // todas las variantes generadas por el SlangDictionary). Funciona igual
+        // con gramática restringida y en Modo libre (sin gramática).
         val command = activeLookup[normalized]
         if (command == null) {
+            Log.d(LOG_TAG, "Sin comando para frase normalizada: «$normalized»")
             VoiceStateStore.setAliasMatch("")
             return
         }
@@ -591,7 +595,11 @@ class VoiceListenerService : Service() {
         }
         lastExecutionByAction[command.action] = now
 
-        VoiceStateStore.setAliasMatch(activeAliasDescriptions[normalized].orEmpty())
+        val aliasDescription = activeAliasDescriptions[normalized].orEmpty()
+        if (aliasDescription.isNotBlank()) {
+            Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$normalized»)")
+        }
+        VoiceStateStore.setAliasMatch(aliasDescription)
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
         VoiceStateStore.setActionFeedback(feedback)
     }

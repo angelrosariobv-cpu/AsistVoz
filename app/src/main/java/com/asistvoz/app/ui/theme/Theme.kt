@@ -10,7 +10,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 // Paleta Negro + Verde Neón.
-private val NeonGreen = Color(0xFF00FF1A)
+internal val NeonGreen = Color(0xFF00FF1A)
 
 private val AsistVozColors = darkColorScheme(
     primary = NeonGreen,

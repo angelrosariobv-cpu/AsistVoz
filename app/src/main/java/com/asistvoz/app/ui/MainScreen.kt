@@ -84,6 +84,7 @@ import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.expandedAliasPhrases
+import com.asistvoz.app.ui.theme.neonGlow
 import com.asistvoz.app.update.AppUpdater
 import org.json.JSONArray
 
@@ -327,6 +328,11 @@ fun MainScreen(viewModel: MainViewModel) {
                         openNewSlang()
                     }
                 },
+                modifier = Modifier.neonGlow(
+                    cornerRadius = 16.dp,
+                    glowRadius = 22.dp,
+                    alpha = 0.65f
+                ),
                 containerColor = colors.primary,
                 contentColor = colors.onPrimary
             ) {
@@ -393,7 +399,10 @@ fun MainScreen(viewModel: MainViewModel) {
 
                 if (voice.feedback.isNotBlank()) {
                     item {
-                        FeedbackCard(feedback = voice.feedback)
+                        FeedbackCard(
+                            feedback = voice.feedback,
+                            aliasMatch = voice.aliasMatch
+                        )
                     }
                 }
 
@@ -670,6 +679,11 @@ private fun Header(versionName: String) {
         }
         Spacer(Modifier.width(10.dp))
         Surface(
+            modifier = Modifier.neonGlow(
+                cornerRadius = 50.dp,
+                glowRadius = 16.dp,
+                alpha = 0.55f
+            ),
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
@@ -694,12 +708,18 @@ private fun ListeningControlCard(
     var cardModifier = Modifier
         .fillMaxWidth()
     if (visual.neon) {
-        cardModifier = cardModifier.shadow(
-            elevation = 18.dp,
-            shape = shape,
-            ambientColor = primary.copy(alpha = 0.75f),
-            spotColor = primary.copy(alpha = 0.75f)
-        )
+        cardModifier = cardModifier
+            .neonGlow(
+                cornerRadius = 28.dp,
+                glowRadius = 24.dp,
+                alpha = 0.6f
+            )
+            .shadow(
+                elevation = 18.dp,
+                shape = shape,
+                ambientColor = primary.copy(alpha = 0.75f),
+                spotColor = primary.copy(alpha = 0.75f)
+            )
     }
     cardModifier = cardModifier
         .clip(shape)
@@ -723,18 +743,26 @@ private fun ListeningControlCard(
                 .padding(horizontal = 24.dp, vertical = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            var circleModifier = Modifier.size(78.dp)
+            if (visual.neon) {
+                circleModifier = circleModifier.neonGlow(
+                    cornerRadius = 39.dp,
+                    glowRadius = 20.dp,
+                    alpha = 0.7f
+                )
+            }
+            circleModifier = circleModifier
+                .clip(CircleShape)
+                .background(visual.iconBackground)
+                .then(
+                    if (visual.neon) {
+                        Modifier.border(1.5.dp, visual.iconTint, CircleShape)
+                    } else {
+                        Modifier
+                    }
+                )
             Box(
-                modifier = Modifier
-                    .size(78.dp)
-                    .clip(CircleShape)
-                    .background(visual.iconBackground)
-                    .then(
-                        if (visual.neon) {
-                            Modifier.border(1.5.dp, visual.iconTint, CircleShape)
-                        } else {
-                            Modifier
-                        }
-                    ),
+                modifier = circleModifier,
                 contentAlignment = Alignment.Center
             ) {
                 if (visual.showSpinner) {
@@ -888,7 +916,7 @@ private fun ServiceErrorCard(message: String) {
 }
 
 @Composable
-private fun FeedbackCard(feedback: String) {
+private fun FeedbackCard(feedback: String, aliasMatch: String = "") {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -907,11 +935,21 @@ private fun FeedbackCard(feedback: String) {
                 modifier = Modifier.size(20.dp)
             )
             Spacer(Modifier.width(10.dp))
-            Text(
-                text = feedback,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = feedback,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (aliasMatch.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = aliasMatch,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
         }
     }
 }
@@ -1413,11 +1451,14 @@ private fun SectionSwitcher(
     selected: MainSection,
     onSelect: (MainSection) -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    val containerShape = RoundedCornerShape(18.dp)
+    // Box con fondo/borde dibujados (sin clip) para que el glow de la pestaña
+    // activa pueda iluminar también los bordes del contenedor.
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, containerShape)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, containerShape)
     ) {
         Row(
             modifier = Modifier
@@ -1458,8 +1499,17 @@ private fun SectionTab(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val tabModifier = if (selected) {
+        modifier.neonGlow(
+            cornerRadius = 14.dp,
+            glowRadius = 18.dp,
+            alpha = 0.6f
+        )
+    } else {
+        modifier
+    }
     Surface(
-        modifier = modifier
+        modifier = tabModifier
             .clip(shape)
             .clickable(role = Role.Tab, onClick = onClick),
         shape = shape,
@@ -1689,7 +1739,7 @@ private fun DictionaryInfoCard() {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Cuando una palabra de tus comandos coincide con una entrada, AsistVoz genera variantes con cada alias y las añade a la gramática de Vosk apuntando al mismo comando. Si la escucha está activa, la gramática se recarga en caliente.\n\nLímites: 12 alias por palabra, 24 variantes por frase y 400 frases en la gramática.",
+                text = "Cuando una palabra de tus comandos coincide con una entrada, AsistVoz genera variantes con cada alias y las añade al mapa de búsqueda y a la gramática de Vosk apuntando al mismo comando. Si la escucha está activa, la gramática se recarga en caliente.\n\nLímites: 12 alias por palabra y 24 variantes por frase. Todos los comandos y alias se incluyen sin tope global de frases.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

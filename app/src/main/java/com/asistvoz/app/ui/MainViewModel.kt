@@ -267,9 +267,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Pausa temporalmente la escucha (si estaba activa), abre un Recognizer
-     * de Vosk en modo libre durante ~3 s, captura la transcripción y la
-     * devuelve como AliasCaptureState.Success. Después reanuda la escucha si
-     * estaba activa.
+     * de Vosk en modo libre durante 2 s (o hasta pulsar Detener), captura la
+     * transcripción y la devuelve como AliasCaptureState.Success. Después
+     * reanuda la escucha si estaba activa.
      */
     fun captureSlangAlias() {
         if (aliasCaptureJob?.isActive == true) return
