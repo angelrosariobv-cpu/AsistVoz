@@ -24,7 +24,7 @@ import com.asistvoz.app.data.CommandRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
-import com.asistvoz.app.data.grammarStatsFor
+import com.asistvoz.app.data.buildGrammarPreview
 import com.asistvoz.app.update.AppUpdater
 import com.asistvoz.app.update.UpdateCheckResult
 import com.asistvoz.app.update.UpdateInfo
@@ -192,9 +192,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshGrammarStats() {
-        VoiceStateStore.setGrammarStats(
-            grammarStatsFor(_commands.value, _slangEntries.value)
-        )
+        val preview = buildGrammarPreview(_commands.value, _slangEntries.value)
+        VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats)
     }
 
     // ======================= Comandos =======================

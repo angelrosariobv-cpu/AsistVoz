@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,6 +81,7 @@ import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
+import org.json.JSONArray
 
 private enum class MainSection {
     COMMANDS,
@@ -118,6 +122,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var showSlangEditor by remember { mutableStateOf(false) }
     var editingSlang by remember { mutableStateOf<SlangEntry?>(null) }
     var slangToDelete by remember { mutableStateOf<SlangEntry?>(null) }
+    var showGrammarDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -388,7 +393,8 @@ fun MainScreen(viewModel: MainViewModel) {
                     LastPhraseCard(
                         lastPhrase = voice.lastPhrase,
                         status = voice.status,
-                        grammarStats = voice.grammarStats
+                        grammarStats = voice.grammarStats,
+                        onShowGrammar = { showGrammarDialog = true }
                     )
                 }
 
@@ -549,6 +555,52 @@ fun MainScreen(viewModel: MainViewModel) {
             dismissButton = {
                 TextButton(onClick = { slangToDelete = null }) {
                     Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showGrammarDialog) {
+        val grammarPhrases = remember(voice.activeGrammarJson) {
+            parseGrammarPhrases(voice.activeGrammarJson)
+        }
+        AlertDialog(
+            onDismissRequest = { showGrammarDialog = false },
+            title = { Text("Gramática activa") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "${voice.grammarStats.phraseCount} frases | " +
+                            "${voice.grammarStats.aliasCount} alias",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (grammarPhrases.isEmpty()) {
+                        Text(
+                            text = "No hay frases en la gramática todavía.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        grammarPhrases.forEachIndexed { index, phrase ->
+                            Text(
+                                text = "${index + 1}. $phrase",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showGrammarDialog = false }) {
+                    Text("Cerrar")
                 }
             }
         )
@@ -818,7 +870,8 @@ private fun FeedbackCard(feedback: String) {
 private fun LastPhraseCard(
     lastPhrase: String,
     status: ListenerStatus,
-    grammarStats: GrammarStats
+    grammarStats: GrammarStats,
+    onShowGrammar: () -> Unit
 ) {
     val hasPhrase = lastPhrase.isNotBlank()
     val isUnknown = lastPhrase == "[unk]" || lastPhrase == "(no reconocido)"
@@ -875,8 +928,30 @@ private fun LastPhraseCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
+            TextButton(
+                onClick = onShowGrammar,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    text = "Ver gramática activa",
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
         }
     }
+}
+
+private fun parseGrammarPhrases(grammarJson: String): List<String> {
+    if (grammarJson.isBlank()) return emptyList()
+    return runCatching {
+        val array = JSONArray(grammarJson)
+        buildList {
+            for (i in 0 until array.length()) {
+                val phrase = array.optString(i)
+                if (phrase.isNotBlank()) add(phrase)
+            }
+        }
+    }.getOrDefault(emptyList())
 }
 
 @Composable

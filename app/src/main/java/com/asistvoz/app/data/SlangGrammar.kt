@@ -19,6 +19,12 @@ data class GrammarStats(
     val aliasCount: Int = 0
 )
 
+/** Gramática JSON exacta que se pasa a Vosk junto con su resumen. */
+data class GrammarPreview(
+    val grammarJson: String = "",
+    val stats: GrammarStats = GrammarStats()
+)
+
 /**
  * Normaliza el diccionario de jerga a un mapa palabra -> alias utilizables.
  * Los alias vacíos, duplicados o iguales a la propia palabra se descartan y
@@ -50,11 +56,20 @@ internal fun countSlangAliases(slangEntries: List<SlangEntry>): Int =
 internal fun grammarStatsFor(
     commands: List<VoiceCommand>,
     slangEntries: List<SlangEntry>
-): GrammarStats {
+): GrammarStats = buildGrammarPreview(commands, slangEntries).stats
+
+/** Construye el JSON exacto de gramática y su resumen desde los datos guardados. */
+internal fun buildGrammarPreview(
+    commands: List<VoiceCommand>,
+    slangEntries: List<SlangEntry>
+): GrammarPreview {
     val lookup = buildExpandedLookup(commands, slangEntries)
-    return GrammarStats(
-        phraseCount = lookup.size,
-        aliasCount = countSlangAliases(slangEntries)
+    return GrammarPreview(
+        grammarJson = buildGrammarFromLookup(lookup),
+        stats = GrammarStats(
+            phraseCount = lookup.size,
+            aliasCount = countSlangAliases(slangEntries)
+        )
     )
 }
 

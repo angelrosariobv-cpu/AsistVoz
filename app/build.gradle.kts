@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.8").get()
-val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000008").get().toInt()
+val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.9").get()
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000009").get().toInt()
 
 // Firma fija de uso personal. El almacén se restaura desde GitHub Secrets en CI
 // y también puede colocarse en keystore/asistvoz.keystore para compilar en local.
