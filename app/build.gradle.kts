@@ -5,7 +5,7 @@ plugins {
 }
 
 val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.1").get()
-val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1001000").get().toInt()
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000001").get().toInt()
 
 // Firma fija de uso personal. El almacén se restaura desde GitHub Secrets en CI
 // y también puede colocarse en keystore/asistvoz.keystore para compilar en local.
