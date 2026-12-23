@@ -110,7 +110,7 @@ fun CommandEditorDialog(
         val finalValue: String
         when (action) {
             ActionType.LINTERNA_ON, ActionType.LINTERNA_OFF -> finalValue = ""
-            ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP -> {
+            ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP, ActionType.ABRIR_CHAT_WHATSAPP -> {
                 finalValue = value.trim()
                 if (finalValue.none { it.isDigit() }) {
                     valueError = "Escribe un número de teléfono válido."
@@ -314,8 +314,9 @@ fun CommandEditorDialog(
                             )
                         }
 
-                        ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP -> {
+                        ActionType.LLAMAR_CONTACTO, ActionType.LLAMAR_WHATSAPP, ActionType.ABRIR_CHAT_WHATSAPP -> {
                             val isWhatsAppCall = action == ActionType.LLAMAR_WHATSAPP
+                            val isWhatsAppChat = action == ActionType.ABRIR_CHAT_WHATSAPP
                             OutlinedTextField(
                                 value = value,
                                 onValueChange = {
@@ -331,10 +332,13 @@ fun CommandEditorDialog(
                                 supportingText = {
                                     Text(
                                         valueError
-                                            ?: if (isWhatsAppCall) {
-                                                "Se buscará este número en tus contactos de WhatsApp. Se pedirá permiso para leer contactos."
-                                            } else {
-                                                "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
+                                            ?: when {
+                                                isWhatsAppCall ->
+                                                    "Se buscará este número en tus contactos de WhatsApp. Se pedirá permiso para leer contactos."
+                                                isWhatsAppChat ->
+                                                    "Abrirá el chat de WhatsApp con 507 + los últimos 8 dígitos del número. No necesita permisos de contactos."
+                                                else ->
+                                                    "Se usará el permiso de llamadas. Si lo deniegas, se abrirá el marcador."
                                             }
                                     )
                                 },

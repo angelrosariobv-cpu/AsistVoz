@@ -7,7 +7,8 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 - Escucha en segundo plano con servicio en primer plano (`foregroundServiceType="microphone"`) y notificación persistente de baja prioridad con acción **Detener**.
 - Gramática restringida dinámica: se construye un array JSON con todas las frases normalizadas de los comandos guardados + `[unk]` y se pasa a `Recognizer(model, 16000f, grammarJson)`. Al añadir, editar o borrar comandos se recarga en caliente sin reiniciar la app.
 - Enfriamiento de 2 000 ms por acción para evitar ejecuciones duplicadas.
-- Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), llamar por WhatsApp (`LLAMAR_WHATSAPP`, buscando el contacto en `ContactsContract.Data` con MIME `vnd.android.cursor.item/vnd.com.whatsapp.voip.call`), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
+- Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), llamar por WhatsApp (`LLAMAR_WHATSAPP`, buscando el contacto en `ContactsContract.Data` con MIME `vnd.android.cursor.item/vnd.com.whatsapp.voip.call` y comparando los últimos 8 dígitos), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
+- **Respaldo de llamada WhatsApp (`ABRIR_CHAT_WHATSAPP`):** abre `https://api.whatsapp.com/send?phone=507<últimos 8 dígitos>` con `setPackage("com.whatsapp")` para abrir el chat si la llamada VoIP directa no responde (por ejemplo en HyperOS).
 - Extracción del modelo Vosk desde `assets/model-es` a `filesDir/model-es` en el primer arranque, con estado de carga en pantalla.
 - Comandos personalizados guardados con `SharedPreferences` + JSON (sin base de datos ni kapt/KSP).
 - **Diccionario global de jerga / alias fonéticos** (`SharedPreferences` + JSON):
@@ -68,6 +69,7 @@ El workflow restaura `keystore/asistvoz.keystore` y pasa las credenciales como p
 - `FOREGROUND_SERVICE` y `FOREGROUND_SERVICE_MICROPHONE`: servicio en primer plano con micrófono (Android 14).
 - `CALL_PHONE`: realizar llamadas normales; si se deniega, el comando abre el marcador.
 - `READ_CONTACTS`: buscar el contacto de WhatsApp por número para las llamadas por WhatsApp; se pide al elegir/guardar `LLAMAR_WHATSAPP` y al activar la escucha si hay comandos de WhatsApp.
+- `SYSTEM_ALERT_WINDOW`: permiso declarado para mostrar avisos y abrir WhatsApp desde el servicio en segundo plano en fabricantes restrictivos (HyperOS/MIUI).
 - `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`: botón «Optimizar batería» para evitar que Android cierre el servicio.
 - `INTERNET` y `REQUEST_INSTALL_PACKAGES`: autoactualización desde GitHub Releases.
 - `CAMERA` no es necesario: el flash se controla con `CameraManager.setTorchMode` y se manejan las excepciones si no hay flash o la cámara está ocupada.

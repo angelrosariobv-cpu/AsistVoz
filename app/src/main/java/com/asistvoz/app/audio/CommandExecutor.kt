@@ -44,6 +44,7 @@ class CommandExecutor(context: Context) {
                 ActionType.LINTERNA_OFF -> setTorch(false)
                 ActionType.LLAMAR_CONTACTO -> callNumber(command.value)
                 ActionType.LLAMAR_WHATSAPP -> callWhatsApp(command.value)
+                ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(command.value)
                 ActionType.ABRIR_APP -> openApp(command.value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(command.value)
             }
@@ -142,18 +143,22 @@ class CommandExecutor(context: Context) {
             return message
         }
 
+        // Depuración visible: confirma el DATA_ID exacto antes de abrir WhatsApp.
+        showToast("WhatsApp dataId: $dataId", Toast.LENGTH_SHORT)
+
         return try {
-            val dataUri = Uri.withAppendedPath(
-                ContactsContract.Data.CONTENT_URI,
-                dataId.toString()
-            )
+            val uri = Uri.withAppendedPath(ContactsContract.Data.CONTENT_URI, dataId)
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(dataUri, WHATSAPP_CALL_MIME)
+                setDataAndType(uri, WHATSAPP_CALL_MIME)
                 setPackage(WHATSAPP_PACKAGE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
             }
             appContext.startActivity(intent)
-            "Llamando por WhatsApp…"
+            "Llamando por WhatsApp (dataId $dataId)…"
         } catch (e: Exception) {
             val message = "No se encontró el contacto en WhatsApp o no se pudo iniciar la llamada."
             showToast(message)
@@ -162,12 +167,42 @@ class CommandExecutor(context: Context) {
     }
 
     /**
-     * Busca en ContactsContract.Data la fila de llamada VoIP de WhatsApp cuyo
-     * número coincida con [targetDigits]. Primero intenta una coincidencia
-     * exacta y, si no existe, compara los últimos 8 dígitos de ambos números
-     * para tolerar prefijos de país y formatos distintos.
+     * Respaldo fiable: abre el chat de WhatsApp con el número formado por
+     * 507 + los últimos 8 dígitos del número guardado.
      */
-    private fun findWhatsAppCallDataId(targetDigits: String): Long? {
+    private fun openWhatsAppChat(rawValue: String): String {
+        val digits = normalizePhoneDigits(rawValue)
+        if (digits.isEmpty()) {
+            val message = "El comando de chat de WhatsApp no tiene un número de teléfono válido."
+            showToast(message)
+            return message
+        }
+
+        val last8 = digits.takeLast(PARTIAL_MATCH_DIGITS)
+        val phone = "507$last8"
+        val uri = Uri.parse("https://api.whatsapp.com/send?phone=$phone")
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(WHATSAPP_PACKAGE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(intent)
+            "Abriendo chat de WhatsApp…"
+        } catch (e: Exception) {
+            val message = "No se pudo abrir el chat de WhatsApp. Comprueba que WhatsApp esté instalado."
+            showToast(message)
+            message
+        }
+    }
+
+    /**
+     * Busca estrictamente en ContactsContract.Data las filas de llamada VoIP
+     * de WhatsApp (MIMETYPE = WHATSAPP_CALL_MIME) y devuelve el _ID (DATA_ID)
+     * cuya número coincide con [targetDigits]. Se compara el número completo y,
+     * si no hay coincidencia exacta, los últimos 8 dígitos de ambos números.
+     */
+    private fun findWhatsAppCallDataId(targetDigits: String): String? {
+        val targetSuffix = targetDigits.takeLast(PARTIAL_MATCH_DIGITS)
         val projection = arrayOf(
             ContactsContract.Data._ID,
             ContactsContract.CommonDataKinds.Phone.NUMBER
@@ -187,25 +222,23 @@ class CommandExecutor(context: Context) {
                 val numberIndex = cursor.getColumnIndexOrThrow(
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 )
-                var partialMatch: Long? = null
+                var suffixMatch: String? = null
 
                 while (cursor.moveToNext()) {
+                    val dataId = cursor.getLong(idIndex).toString()
                     val rowDigits = normalizePhoneDigits(cursor.getString(numberIndex).orEmpty())
                     if (rowDigits.isEmpty()) continue
 
                     if (rowDigits == targetDigits) {
-                        return@use cursor.getLong(idIndex)
+                        return@use dataId
                     }
-                    if (partialMatch == null &&
-                        targetDigits.length >= PARTIAL_MATCH_DIGITS &&
-                        rowDigits.length >= PARTIAL_MATCH_DIGITS &&
-                        targetDigits.takeLast(PARTIAL_MATCH_DIGITS) ==
-                        rowDigits.takeLast(PARTIAL_MATCH_DIGITS)
+                    if (suffixMatch == null &&
+                        rowDigits.takeLast(PARTIAL_MATCH_DIGITS) == targetSuffix
                     ) {
-                        partialMatch = cursor.getLong(idIndex)
+                        suffixMatch = dataId
                     }
                 }
-                partialMatch
+                suffixMatch
             }
         } catch (e: SecurityException) {
             null
@@ -217,9 +250,9 @@ class CommandExecutor(context: Context) {
     private fun normalizePhoneDigits(raw: String): String =
         raw.filter { it.isDigit() }
 
-    private fun showToast(message: String) {
+    private fun showToast(message: String, duration: Int = Toast.LENGTH_LONG) {
         mainHandler.post {
-            Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+            Toast.makeText(appContext, message, duration).show()
         }
     }
 
