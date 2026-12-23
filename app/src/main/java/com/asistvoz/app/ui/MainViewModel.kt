@@ -1,27 +1,35 @@
 package com.asistvoz.app.ui
 
+import android.Manifest
 import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asistvoz.app.BuildConfig
+import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.SlangDictionaryRepository
+import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
 import com.asistvoz.app.update.UpdateCheckResult
 import com.asistvoz.app.update.UpdateInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,6 +58,15 @@ data class UpdateUiState(
     val error: String? = null
 )
 
+/** Estado de la grabación libre de un alias fonético con Vosk. */
+sealed interface AliasCaptureState {
+    data object Idle : AliasCaptureState
+    data object Preparing : AliasCaptureState
+    data class Recording(val progress: Float) : AliasCaptureState
+    data class Success(val alias: String) : AliasCaptureState
+    data class Error(val message: String) : AliasCaptureState
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app: Application
@@ -66,6 +83,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---------- Comandos ----------
     private val _commands = MutableStateFlow<List<VoiceCommand>>(emptyList())
     val commands: StateFlow<List<VoiceCommand>> = _commands.asStateFlow()
+
+    // ---------- Diccionario de jerga / alias fonéticos ----------
+    private val _slangEntries = MutableStateFlow(SlangDictionaryRepository.loadEntries(app))
+    val slangEntries: StateFlow<List<SlangEntry>> = _slangEntries.asStateFlow()
+
+    private val _aliasCaptureState = MutableStateFlow<AliasCaptureState>(AliasCaptureState.Idle)
+    val aliasCaptureState: StateFlow<AliasCaptureState> = _aliasCaptureState.asStateFlow()
+    private var aliasCaptureJob: Job? = null
 
     // ---------- Autoactualización ----------
     private val _updateState = MutableStateFlow(UpdateUiState())
@@ -171,6 +196,113 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _commands.value = updated
         CommandRepository.saveCommands(app, updated)
         showMessage("Comando eliminado.")
+    }
+
+    // ======================= Diccionario de jerga =======================
+
+    fun saveSlangEntry(entry: SlangEntry) {
+        val current = _slangEntries.value
+        val exists = current.any { it.id == entry.id }
+        val updated = if (exists) {
+            current.map { if (it.id == entry.id) entry else it }
+        } else {
+            current + entry
+        }
+        _slangEntries.value = SlangDictionaryRepository.saveEntries(app, updated)
+        showMessage(if (exists) "Entrada de jerga actualizada." else "Entrada de jerga guardada.")
+    }
+
+    fun deleteSlangEntry(id: String) {
+        val current = _slangEntries.value
+        if (current.none { it.id == id }) return
+        _slangEntries.value = SlangDictionaryRepository.saveEntries(
+            app,
+            current.filterNot { it.id == id }
+        )
+        showMessage("Entrada de jerga eliminada.")
+    }
+
+    /**
+     * Pausa temporalmente la escucha (si estaba activa), abre un Recognizer
+     * de Vosk en modo libre durante ~3 s, captura la transcripción y la
+     * devuelve como AliasCaptureState.Success. Después reanuda la escucha si
+     * estaba activa.
+     */
+    fun captureSlangAlias() {
+        if (aliasCaptureJob?.isActive == true) return
+        aliasCaptureJob = viewModelScope.launch {
+            _aliasCaptureState.value = AliasCaptureState.Preparing
+            var pausedService = false
+            val wasListening = VoiceStateStore.state.value.isActive
+
+            try {
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    _aliasCaptureState.value = AliasCaptureState.Error(
+                        "Se necesita el permiso de micrófono para grabar la pronunciación."
+                    )
+                    return@launch
+                }
+                if (!_modelState.value.isReady) {
+                    _aliasCaptureState.value = AliasCaptureState.Error(
+                        "El modelo de voz aún no está listo. Espera a que termine de cargarse."
+                    )
+                    return@launch
+                }
+
+                if (wasListening) {
+                    pausedService = true
+                    stopListening()
+                    val deadline = SystemClock.elapsedRealtime() + 3000L
+                    while (VoiceListenerService.isSessionRunning() &&
+                        SystemClock.elapsedRealtime() < deadline
+                    ) {
+                        delay(50)
+                    }
+                    if (VoiceListenerService.isSessionRunning()) {
+                        _aliasCaptureState.value = AliasCaptureState.Error(
+                            "No se pudo pausar la escucha. Inténtalo de nuevo."
+                        )
+                        return@launch
+                    }
+                    // Margen para que el AudioRecord del servicio termine de liberarse.
+                    delay(200)
+                }
+
+                _aliasCaptureState.value = AliasCaptureState.Recording(0f)
+                val alias = FreeRecognizerRecorder.capture(app, durationMs = 3000L) { progress ->
+                    _aliasCaptureState.value = AliasCaptureState.Recording(
+                        progress.coerceIn(0f, 1f)
+                    )
+                }
+                _aliasCaptureState.value = if (alias.isBlank()) {
+                    AliasCaptureState.Error(
+                        "Vosk no reconoció ninguna palabra. Inténtalo de nuevo hablando claro."
+                    )
+                } else {
+                    AliasCaptureState.Success(alias)
+                }
+            } catch (e: CancellationException) {
+                _aliasCaptureState.value = AliasCaptureState.Idle
+                throw e
+            } catch (e: Exception) {
+                _aliasCaptureState.value = AliasCaptureState.Error(
+                    e.message?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo grabar la pronunciación con Vosk."
+                )
+            } finally {
+                if (pausedService) {
+                    startListening()
+                }
+            }
+        }
+    }
+
+    /** Cancela una captura en curso o descarta su resultado. */
+    fun resetAliasCapture() {
+        aliasCaptureJob?.cancel()
+        _aliasCaptureState.value = AliasCaptureState.Idle
     }
 
     // ======================= Batería =======================

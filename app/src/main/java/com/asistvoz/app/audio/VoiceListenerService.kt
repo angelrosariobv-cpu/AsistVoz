@@ -24,9 +24,11 @@ import com.asistvoz.app.MainActivity
 import com.asistvoz.app.R
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
-import org.json.JSONArray
+import com.asistvoz.app.data.buildExpandedLookup
+import com.asistvoz.app.data.buildGrammarFromLookup
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -231,7 +233,10 @@ class VoiceListenerService : Service() {
         try {
             reloadRequested.set(false)
             var commands = CommandRepository.loadCommands(applicationContext)
-            var lookup = buildLookup(commands)
+            var lookup = buildExpandedLookup(
+                commands,
+                SlangDictionaryRepository.loadEntries(applicationContext)
+            )
 
             val loadedModel = Model(ModelInstaller.modelDir(applicationContext).absolutePath)
             model = loadedModel
@@ -239,7 +244,7 @@ class VoiceListenerService : Service() {
             var activeRecognizer = Recognizer(
                 loadedModel,
                 SAMPLE_RATE.toFloat(),
-                buildGrammar(commands)
+                buildGrammarFromLookup(lookup)
             )
             recognizer = activeRecognizer
 
@@ -286,19 +291,22 @@ class VoiceListenerService : Service() {
                 if (reloadRequested.getAndSet(false)) {
                     try {
                         val updatedCommands = CommandRepository.loadCommands(applicationContext)
+                        val updatedSlang = SlangDictionaryRepository.loadEntries(applicationContext)
+                        val updatedLookup = buildExpandedLookup(updatedCommands, updatedSlang)
                         val updatedRecognizer = Recognizer(
                             loadedModel,
                             SAMPLE_RATE.toFloat(),
-                            buildGrammar(updatedCommands)
+                            buildGrammarFromLookup(updatedLookup)
                         )
                         val previous = activeRecognizer
                         activeRecognizer = updatedRecognizer
                         recognizer = updatedRecognizer
                         runCatching { previous.close() }
                         commands = updatedCommands
-                        lookup = buildLookup(commands)
+                        lookup = updatedLookup
                         VoiceStateStore.setActionFeedback(
-                            "Gramática actualizada (${commands.size} comandos)."
+                            "Gramática actualizada (${commands.size} comandos, " +
+                                "${updatedSlang.size} entradas de jerga)."
                         )
                     } catch (e: Exception) {
                         Log.e(TAG, "No se pudo recargar la gramática", e)
@@ -376,33 +384,6 @@ class VoiceListenerService : Service() {
         return if (cleaned.isEmpty() || cleaned == "[unk]") "" else cleaned
     }
 
-    private fun buildLookup(commands: List<VoiceCommand>): Map<String, VoiceCommand> {
-        val lookup = LinkedHashMap<String, VoiceCommand>()
-        for (command in commands) {
-            for (phrase in command.phrases) {
-                val normalized = TextNormalizer.normalizePhrase(phrase)
-                if (normalized.isNotEmpty()) lookup.putIfAbsent(normalized, command)
-            }
-        }
-        return lookup
-    }
-
-    /**
-     * Gramática restringida de Vosk: array JSON con todas las frases
-     * normalizadas de los comandos guardados y el token "[unk]" al final.
-     */
-    private fun buildGrammar(commands: List<VoiceCommand>): String {
-        val phrases = LinkedHashSet<String>()
-        for (command in commands) {
-            for (phrase in command.phrases) {
-                val normalized = TextNormalizer.normalizePhrase(phrase)
-                if (normalized.isNotEmpty()) phrases.add(normalized)
-            }
-        }
-        phrases.add("[unk]")
-        return JSONArray(phrases.toList()).toString()
-    }
-
     private fun humanizeError(t: Throwable): String {
         val detail = t.message?.takeIf { it.isNotBlank() }
         return when (t) {
@@ -432,9 +413,13 @@ class VoiceListenerService : Service() {
         @Volatile
         private var isRunning = false
 
+        /** True mientras el servicio está activo (cargando o escuchando). */
+        fun isSessionRunning(): Boolean = isRunning
+
         /**
-         * Avisa al servicio (si está activo) de que los comandos cambiaron para
-         * que recargue la gramática en caliente sin reiniciar la app.
+         * Avisa al servicio (si está activo) de que los comandos o el
+         * diccionario cambiaron para que recargue la gramática en caliente
+         * sin reiniciar la app.
          */
         fun notifyGrammarChanged(context: Context) {
             if (!isRunning) return

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
@@ -73,8 +74,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
+
+private enum class MainSection {
+    COMMANDS,
+    DICTIONARY
+}
 
 private data class ListeningVisual(
     val title: String,
@@ -96,13 +103,19 @@ fun MainScreen(viewModel: MainViewModel) {
     val voice by viewModel.voiceState.collectAsStateWithLifecycle()
     val model by viewModel.modelState.collectAsStateWithLifecycle()
     val commands by viewModel.commands.collectAsStateWithLifecycle()
+    val slangEntries by viewModel.slangEntries.collectAsStateWithLifecycle()
+    val aliasCaptureState by viewModel.aliasCaptureState.collectAsStateWithLifecycle()
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var section by remember { mutableStateOf(MainSection.COMMANDS) }
     var showEditor by remember { mutableStateOf(false) }
     var editingCommand by remember { mutableStateOf<VoiceCommand?>(null) }
     var commandToDelete by remember { mutableStateOf<VoiceCommand?>(null) }
+    var showSlangEditor by remember { mutableStateOf(false) }
+    var editingSlang by remember { mutableStateOf<SlangEntry?>(null) }
+    var slangToDelete by remember { mutableStateOf<SlangEntry?>(null) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -165,6 +178,24 @@ fun MainScreen(viewModel: MainViewModel) {
     val closeEditor: () -> Unit = {
         showEditor = false
         editingCommand = null
+    }
+
+    val openNewSlang: () -> Unit = {
+        viewModel.resetAliasCapture()
+        editingSlang = null
+        showSlangEditor = true
+    }
+
+    val openEditSlang: (SlangEntry) -> Unit = { entry ->
+        viewModel.resetAliasCapture()
+        editingSlang = entry
+        showSlangEditor = true
+    }
+
+    val closeSlangEditor: () -> Unit = {
+        viewModel.resetAliasCapture()
+        showSlangEditor = false
+        editingSlang = null
     }
 
     val onToggleListening: () -> Unit = {
@@ -290,15 +321,23 @@ fun MainScreen(viewModel: MainViewModel) {
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    editingCommand = null
-                    showEditor = true
+                    if (section == MainSection.COMMANDS) {
+                        editingCommand = null
+                        showEditor = true
+                    } else {
+                        openNewSlang()
+                    }
                 },
                 containerColor = colors.primary,
                 contentColor = colors.onPrimary
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,
-                    contentDescription = "Añadir comando"
+                    contentDescription = if (section == MainSection.COMMANDS) {
+                        "Añadir comando"
+                    } else {
+                        "Añadir entrada de jerga"
+                    }
                 )
             }
         }
@@ -315,70 +354,101 @@ fun MainScreen(viewModel: MainViewModel) {
             }
 
             item {
-                ListeningControlCard(visual = visual, onClick = onToggleListening)
+                SectionSwitcher(
+                    selected = section,
+                    onSelect = { section = it }
+                )
             }
 
-            if (model.error != null) {
+            if (section == MainSection.COMMANDS) {
                 item {
-                    ModelErrorCard(
-                        message = model.error.orEmpty(),
-                        onRetry = { viewModel.retryPrepareModel() }
-                    )
+                    ListeningControlCard(visual = visual, onClick = onToggleListening)
                 }
-            } else if (model.isPreparing) {
-                item {
-                    Text(
-                        text = "La primera vez se extrae el modelo de español (~40 MB) en el almacenamiento interno. No se necesita internet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
-                    )
+
+                if (model.error != null) {
+                    item {
+                        ModelErrorCard(
+                            message = model.error.orEmpty(),
+                            onRetry = { viewModel.retryPrepareModel() }
+                        )
+                    }
+                } else if (model.isPreparing) {
+                    item {
+                        Text(
+                            text = "La primera vez se extrae el modelo de español (~40 MB) en el almacenamiento interno. No se necesita internet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                        )
+                    }
                 }
-            }
 
-            if (voice.status == ListenerStatus.ERROR && !voice.errorMessage.isNullOrBlank()) {
-                item {
-                    ServiceErrorCard(message = voice.errorMessage.orEmpty())
+                if (voice.status == ListenerStatus.ERROR && !voice.errorMessage.isNullOrBlank()) {
+                    item {
+                        ServiceErrorCard(message = voice.errorMessage.orEmpty())
+                    }
                 }
-            }
 
-            if (voice.feedback.isNotBlank()) {
-                item {
-                    FeedbackCard(feedback = voice.feedback)
+                if (voice.feedback.isNotBlank()) {
+                    item {
+                        FeedbackCard(feedback = voice.feedback)
+                    }
                 }
-            }
 
-            item {
-                LastPhraseCard(lastPhrase = voice.lastPhrase, status = voice.status)
-            }
-
-            if (!ignoringBattery) {
                 item {
-                    BatteryOptimizationCard(onOptimize = { viewModel.requestIgnoreBatteryOptimizations() })
+                    LastPhraseCard(lastPhrase = voice.lastPhrase, status = voice.status)
                 }
-            }
 
-            item {
-                CommandsHeader(count = commands.size)
-            }
+                if (!ignoringBattery) {
+                    item {
+                        BatteryOptimizationCard(onOptimize = { viewModel.requestIgnoreBatteryOptimizations() })
+                    }
+                }
 
-            if (commands.isEmpty()) {
                 item {
-                    EmptyCommandsCard()
+                    CommandsHeader(count = commands.size)
+                }
+
+                if (commands.isEmpty()) {
+                    item {
+                        EmptyCommandsCard()
+                    }
+                } else {
+                    items(items = commands, key = { it.id }) { command ->
+                        CommandCard(
+                            command = command,
+                            onEdit = {
+                                editingCommand = command
+                                showEditor = true
+                            },
+                            onDelete = { commandToDelete = command }
+                        )
+                    }
                 }
             } else {
-                items(items = commands, key = { it.id }) { command ->
-                    CommandCard(
-                        command = command,
-                        onEdit = {
-                            editingCommand = command
-                            showEditor = true
-                        },
-                        onDelete = { commandToDelete = command }
-                    )
+                item {
+                    DictionaryHeader(count = slangEntries.size)
+                }
+
+                if (slangEntries.isEmpty()) {
+                    item {
+                        EmptyDictionaryCard()
+                    }
+                } else {
+                    items(items = slangEntries, key = { it.id }) { entry ->
+                        SlangCard(
+                            entry = entry,
+                            onEdit = { openEditSlang(entry) },
+                            onDelete = { slangToDelete = entry }
+                        )
+                    }
+                }
+
+                item {
+                    DictionaryInfoCard()
                 }
             }
 
@@ -435,6 +505,56 @@ fun MainScreen(viewModel: MainViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { commandToDelete = null }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    if (showSlangEditor) {
+        SlangEditorDialog(
+            entry = editingSlang,
+            captureState = aliasCaptureState,
+            onDismiss = closeSlangEditor,
+            onSave = { entry ->
+                viewModel.saveSlangEntry(entry)
+                closeSlangEditor()
+            },
+            onRecordAlias = { viewModel.captureSlangAlias() },
+            onConsumeCapture = { viewModel.resetAliasCapture() }
+        )
+    }
+
+    slangToDelete?.let { entry ->
+        val aliasesText = if (entry.aliases.isEmpty()) {
+            "sin alias"
+        } else {
+            "con los alias " + entry.aliases.joinToString(", ") { "«$it»" }
+        }
+        AlertDialog(
+            onDismissRequest = { slangToDelete = null },
+            title = { Text("¿Eliminar entrada de jerga?") },
+            text = {
+                Text(
+                    "Se eliminará «${entry.word}» ($aliasesText). " +
+                        "La gramática de Vosk se recargará sin estas variantes."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteSlangEntry(entry.id)
+                        slangToDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Eliminar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { slangToDelete = null }) {
                     Text("Cancelar")
                 }
             }
@@ -1026,6 +1146,292 @@ private fun FooterCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 text = "La app solo usa internet para comprobar si hay una versión nueva en GitHub. El reconocimiento de voz es 100 % offline y sin anuncios.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionSwitcher(
+    selected: MainSection,
+    onSelect: (MainSection) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            SectionTab(
+                label = "Comandos",
+                icon = Icons.Default.Mic,
+                selected = selected == MainSection.COMMANDS,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(MainSection.COMMANDS) }
+            )
+            SectionTab(
+                label = "Diccionario",
+                icon = Icons.Default.List,
+                selected = selected == MainSection.DICTIONARY,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(MainSection.DICTIONARY) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionTab(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(14.dp)
+    val background = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+    val foreground = if (selected) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(
+        modifier = modifier
+            .clip(shape)
+            .clickable(role = Role.Tab, onClick = onClick),
+        shape = shape,
+        color = background,
+        contentColor = foreground
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
+private fun DictionaryHeader(count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Diccionario / Jerga",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Sustituye palabras de tus frases por alias fonéticos. Ejemplo: xuxa → chucha, sucha, cucha.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        ) {
+            Text(
+                text = count.toString(),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyDictionaryCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Default.List,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Tu diccionario está vacío",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Pulsa el botón + para añadir una palabra de jerga y grabar o escribir sus alias.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun SlangCard(
+    entry: SlangEntry,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Surface(
+                    modifier = Modifier.size(46.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.List,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "«${entry.word}»",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (entry.aliases.isEmpty()) {
+                            "Sin alias fonéticos"
+                        } else {
+                            "${entry.aliases.size} alias fonético(s)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "ALIAS FONÉTICOS",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (entry.aliases.isEmpty()) {
+                    "Aún no hay alias para esta palabra."
+                } else {
+                    entry.aliases.joinToString("   ") { "«$it»" }
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (entry.aliases.isEmpty()) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onEdit) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Editar")
+                }
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Eliminar")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DictionaryInfoCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.List,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "¿Cómo funciona el diccionario?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Cuando una palabra de tus comandos coincide con una entrada, AsistVoz genera variantes con cada alias y las añade a la gramática de Vosk apuntando al mismo comando. Si la escucha está activa, la gramática se recarga en caliente.\n\nLímites: 12 alias por palabra, 24 variantes por frase y 400 frases en la gramática.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

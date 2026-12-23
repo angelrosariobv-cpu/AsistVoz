@@ -10,6 +10,10 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 - Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), llamar por WhatsApp (`LLAMAR_WHATSAPP`, buscando el contacto en `ContactsContract.Data` con MIME `vnd.android.cursor.item/vnd.com.whatsapp.voip.call`), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
 - Extracción del modelo Vosk desde `assets/model-es` a `filesDir/model-es` en el primer arranque, con estado de carga en pantalla.
 - Comandos personalizados guardados con `SharedPreferences` + JSON (sin base de datos ni kapt/KSP).
+- **Diccionario global de jerga / alias fonéticos** (`SharedPreferences` + JSON):
+  - Pestaña **Diccionario** en la pantalla principal para añadir, editar y eliminar entradas `SlangEntry(id, word, aliases)`.
+  - Botón **🎙️ Grabar cómo lo escucha Vosk**: pausa la escucha, abre un `Recognizer(model, 16000f)` en modo libre durante 3 s, captura la transcripción y la añade como alias. También permite añadir o quitar alias a mano.
+  - Expansión automática de la gramática: si una palabra de una frase coincide con una entrada, se generan combinaciones con sus alias (producto cartesiano si hay varias) apuntando al comando original. Límites: 12 alias por palabra, 24 variantes por frase y 400 frases en la gramática. Al guardar cambios se recarga la gramática en caliente.
 - Autoactualizador integrado: consulta `https://api.github.com/repos/angelrosariobv-cpu/AsistVoz/releases/latest`, compara la versión, descarga el APK con barra de progreso y abre el instalador mediante `FileProvider`.
 - Tema oscuro Material 3, botón central de escucha con estados **Escuchando / Detenido / Cargando modelo**, tarjeta de última frase detectada, aviso de optimización de batería y versión visible.
 
@@ -73,10 +77,10 @@ El workflow restaura `keystore/asistvoz.keystore` y pasa las credenciales como p
 ```
 app/src/main/java/com/asistvoz/app/
   MainActivity.kt
-  audio/       VoiceListenerService, CommandExecutor, ModelInstaller, VoiceState
-  data/        ActionType, VoiceCommand, CommandRepository, TextNormalizer
+  audio/       VoiceListenerService, CommandExecutor, ModelInstaller, FreeRecognizerRecorder, VoiceState
+  data/        ActionType, VoiceCommand, CommandRepository, TextNormalizer, SlangEntry, SlangDictionaryRepository, SlangGrammar
   update/      AppUpdater, VersionUtils
-  ui/          MainScreen, MainViewModel, CommandEditorDialog, UpdateDialog, ActionUi, theme/
+  ui/          MainScreen, MainViewModel, CommandEditorDialog, SlangEditorDialog, UpdateDialog, ActionUi, theme/
 app/src/main/assets/model-es/   (solo .gitkeep; el modelo lo añade el workflow)
 .github/workflows/build-apk.yml
 ```
