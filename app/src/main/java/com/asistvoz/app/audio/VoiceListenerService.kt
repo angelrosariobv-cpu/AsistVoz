@@ -28,6 +28,7 @@ import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.data.buildAliasDescriptions
 import com.asistvoz.app.data.buildExpandedLookup
 import com.asistvoz.app.data.buildGrammarFromLookup
 import com.asistvoz.app.data.countSlangAliases
@@ -82,6 +83,7 @@ class VoiceListenerService : Service() {
     private var speechService: SpeechService? = null
     private var activeRecognizer: Recognizer? = null
     private var activeLookup: Map<String, VoiceCommand> = emptyMap()
+    private var activeAliasDescriptions: Map<String, String> = emptyMap()
     private var loadedRevision: Long = -1L
     private var sessionGeneration: Long = 0L
     private val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
@@ -92,7 +94,8 @@ class VoiceListenerService : Service() {
         val lookup: Map<String, VoiceCommand>,
         val grammarJson: String,
         val stats: GrammarStats,
-        val freeMode: Boolean
+        val freeMode: Boolean,
+        val aliasDescriptions: Map<String, String>
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -179,6 +182,7 @@ class VoiceListenerService : Service() {
                     loadedModel?.let { model -> runCatching { model.close() } }
                     loadedModel = null
                     activeLookup = emptyMap()
+                    activeAliasDescriptions = emptyMap()
                     isRunning = false
                     done.countDown()
                 }
@@ -337,7 +341,8 @@ class VoiceListenerService : Service() {
             lookup = lookup,
             grammarJson = grammarJson,
             stats = stats,
-            freeMode = freeMode
+            freeMode = freeMode,
+            aliasDescriptions = buildAliasDescriptions(commands, slangEntries)
         )
     }
 
@@ -441,6 +446,7 @@ class VoiceListenerService : Service() {
         activeRecognizer = recognizer
         speechService = speech
         activeLookup = snapshot.lookup
+        activeAliasDescriptions = snapshot.aliasDescriptions
         VoiceStateStore.setActiveGrammar(
             snapshot.grammarJson,
             snapshot.stats,
@@ -517,9 +523,15 @@ class VoiceListenerService : Service() {
         }
 
         override fun onFinalResult(hypothesis: String) {
+            // onFinalResult se produce al detener/liberar SpeechService.
+            // Nunca ejecuta comandos: solo actualiza la frase mostrada.
             postToWorker {
                 if (generation != sessionGeneration) return@postToWorker
-                processFinalText(parseTextField(hypothesis, "text"))
+                val text = parseTextField(hypothesis, "text")
+                val display = displayText(text)
+                if (display.isNotEmpty() && display != "[unk]") {
+                    VoiceStateStore.setLastPhrase(display)
+                }
             }
         }
 
@@ -536,25 +548,40 @@ class VoiceListenerService : Service() {
     // ------------------------------------------------------- Procesado de resultados
 
     /**
-     * Compara la frase final contra el mapa expandido (frases originales +
-     * variantes con alias del diccionario de jerga). Solo se ejecuta en
-     * onResult/onFinalResult; onPartialResult únicamente actualiza la vista.
+     * Se invoca únicamente desde onResult (resultado final tras silencio).
+     * Compara la frase normalizada de forma exacta contra el mapa expandido
+     * (frases originales + variantes con alias). Nunca usa contains ni se
+     * ejecuta desde onPartialResult.
      */
     private fun processFinalText(rawText: String) {
         val display = displayText(rawText)
         if (display.isEmpty()) return
 
         val normalized = TextNormalizer.normalizePhrase(rawText)
-        if (normalized.isEmpty() || normalized == "unk" || display == "[unk]") {
-            // Vosk oyó voz pero la descartó: mostrarlo permite comprobar que
-            // el micrófono sí está captando audio.
+        if (normalized.isEmpty() ||
+            normalized == "unk" ||
+            display == "[unk]" ||
+            rawText.contains("[unk]", ignoreCase = true)
+        ) {
+            // Vosk oyó voz pero la descartó: no se ejecuta nada.
             VoiceStateStore.setLastPhrase("[unk]")
+            VoiceStateStore.setAliasMatch("")
+            return
+        }
+
+        // Ruido demasiado corto: no ejecutar ningún comando.
+        if (normalized.length < MIN_COMMAND_LENGTH) {
+            VoiceStateStore.setAliasMatch("")
             return
         }
 
         VoiceStateStore.setLastPhrase(display)
 
-        val command = activeLookup[normalized] ?: return
+        val command = activeLookup[normalized]
+        if (command == null) {
+            VoiceStateStore.setAliasMatch("")
+            return
+        }
 
         val now = SystemClock.elapsedRealtime()
         val lastExecution = lastExecutionByAction[command.action]
@@ -564,6 +591,7 @@ class VoiceListenerService : Service() {
         }
         lastExecutionByAction[command.action] = now
 
+        VoiceStateStore.setAliasMatch(activeAliasDescriptions[normalized].orEmpty())
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
         VoiceStateStore.setActionFeedback(feedback)
     }
@@ -599,6 +627,7 @@ class VoiceListenerService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val SAMPLE_RATE = 16000
         private const val COOLDOWN_MS = 2000L
+        private const val MIN_COMMAND_LENGTH = 2
 
         const val ACTION_START = "com.asistvoz.app.action.START_LISTENING"
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"

@@ -28,7 +28,8 @@ data class VoiceState(
     val modelError: String? = null,
     val grammarStats: GrammarStats = GrammarStats(),
     val activeGrammarJson: String = "",
-    val freeMode: Boolean = false
+    val freeMode: Boolean = false,
+    val aliasMatch: String = ""
 ) {
     val isActive: Boolean
         get() = status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING
@@ -74,6 +75,10 @@ object VoiceStateStore {
 
     fun setLastPhrase(text: String) = _state.update {
         if (it.lastPhrase == text) it else it.copy(lastPhrase = text)
+    }
+
+    fun setAliasMatch(text: String) = _state.update {
+        if (it.aliasMatch == text) it else it.copy(aliasMatch = text)
     }
 
     fun setFeedback(text: String) = _state.update {

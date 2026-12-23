@@ -9,32 +9,35 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+// Paleta Negro + Verde Neón.
+private val NeonGreen = Color(0xFF00FF1A)
+
 private val AsistVozColors = darkColorScheme(
-    primary = Color(0xFF5EEAD4),
-    onPrimary = Color(0xFF003731),
-    primaryContainer = Color(0xFF115E59),
-    onPrimaryContainer = Color(0xFFCCFBF1),
-    secondary = Color(0xFF93C5FD),
-    onSecondary = Color(0xFF0B2545),
-    secondaryContainer = Color(0xFF1E3A5F),
-    onSecondaryContainer = Color(0xFFDBEAFE),
-    tertiary = Color(0xFFFCD34D),
-    onTertiary = Color(0xFF3B2A00),
-    background = Color(0xFF0B1220),
-    onBackground = Color(0xFFE5E7EB),
-    surface = Color(0xFF111A2B),
-    onSurface = Color(0xFFE5E7EB),
-    surfaceVariant = Color(0xFF1C2940),
-    onSurfaceVariant = Color(0xFF9FB0C8),
-    outline = Color(0xFF3A4A63),
-    outlineVariant = Color(0xFF263449),
-    error = Color(0xFFFCA5A5),
-    onError = Color(0xFF450A0A),
-    errorContainer = Color(0xFF7F1D1D),
-    onErrorContainer = Color(0xFFFEE2E2),
-    surfaceContainer = Color(0xFF142036),
-    surfaceContainerHigh = Color(0xFF1A2942),
-    surfaceContainerLow = Color(0xFF0F192B)
+    primary = NeonGreen,
+    onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF063B0D),
+    onPrimaryContainer = Color(0xFFB6FFB8),
+    secondary = Color(0xFF39FF88),
+    onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF0A2412),
+    onSecondaryContainer = Color(0xFFC8FFD4),
+    tertiary = Color(0xFF7CFFCB),
+    onTertiary = Color(0xFF000000),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF0D110E),
+    onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF111A13),
+    onSurfaceVariant = Color(0xFFA0A8A2),
+    outline = NeonGreen,
+    outlineVariant = Color(0xFF1E3322),
+    error = Color(0xFFFF6B6B),
+    onError = Color(0xFF2B0000),
+    errorContainer = Color(0xFF3A0B0B),
+    onErrorContainer = Color(0xFFFFDAD6),
+    surfaceContainer = Color(0xFF0B120C),
+    surfaceContainerHigh = Color(0xFF0D1710),
+    surfaceContainerLow = Color(0xFF070A08)
 )
 
 private val AsistVozTypography = Typography(

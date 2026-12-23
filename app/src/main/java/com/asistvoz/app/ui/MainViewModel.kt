@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ModelPrepState(
     val isPreparing: Boolean = true,
@@ -94,6 +95,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _aliasCaptureState = MutableStateFlow<AliasCaptureState>(AliasCaptureState.Idle)
     val aliasCaptureState: StateFlow<AliasCaptureState> = _aliasCaptureState.asStateFlow()
     private var aliasCaptureJob: Job? = null
+    private val aliasCaptureStop = AtomicBoolean(false)
 
     // ---------- Autoactualización ----------
     private val _updateState = MutableStateFlow(UpdateUiState())
@@ -273,6 +275,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (aliasCaptureJob?.isActive == true) return
         aliasCaptureJob = viewModelScope.launch {
             _aliasCaptureState.value = AliasCaptureState.Preparing
+            aliasCaptureStop.set(false)
             var pausedService = false
             val wasListening = VoiceStateStore.state.value.isActive ||
                 VoiceListenerService.isSessionRunning()
@@ -313,7 +316,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 _aliasCaptureState.value = AliasCaptureState.Recording(0f)
-                val alias = FreeRecognizerRecorder.capture(app, durationMs = 3000L) { progress ->
+                val alias = FreeRecognizerRecorder.capture(
+                    context = app,
+                    durationMs = 2000L,
+                    stopRequested = { aliasCaptureStop.get() }
+                ) { progress ->
                     _aliasCaptureState.value = AliasCaptureState.Recording(
                         progress.coerceIn(0f, 1f)
                     )
@@ -343,8 +350,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Detiene la grabación libre actual y conserva lo capturado hasta ese momento. */
+    fun stopAliasCapture() {
+        aliasCaptureStop.set(true)
+    }
+
     /** Cancela una captura en curso o descarta su resultado. */
     fun resetAliasCapture() {
+        aliasCaptureStop.set(false)
         aliasCaptureJob?.cancel()
         _aliasCaptureState.value = AliasCaptureState.Idle
     }

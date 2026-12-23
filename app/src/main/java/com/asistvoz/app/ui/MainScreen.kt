@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -81,6 +83,7 @@ import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.data.expandedAliasPhrases
 import com.asistvoz.app.update.AppUpdater
 import org.json.JSONArray
 
@@ -100,7 +103,8 @@ private data class ListeningVisual(
     val showSpinner: Boolean,
     val enabled: Boolean,
     val badge: String? = null,
-    val borderColor: Color? = null
+    val borderColor: Color? = null,
+    val neon: Boolean = false
 )
 
 @Composable
@@ -259,14 +263,16 @@ fun MainScreen(viewModel: MainViewModel) {
         voice.status == ListenerStatus.LISTENING -> ListeningVisual(
             title = "Escuchando",
             subtitle = "Toca para detener la escucha",
-            container = colors.primary,
-            content = colors.onPrimary,
+            container = Color(0xFF0B120C),
+            content = colors.primary,
             icon = Icons.Default.Stop,
-            iconTint = colors.onPrimary,
-            iconBackground = colors.onPrimary.copy(alpha = 0.16f),
+            iconTint = colors.primary,
+            iconBackground = colors.primary.copy(alpha = 0.10f),
             showSpinner = false,
             enabled = true,
-            badge = "Servicio en primer plano activo"
+            badge = "Servicio en primer plano activo",
+            borderColor = colors.primary,
+            neon = true
         )
 
         voice.status == ListenerStatus.LOADING -> ListeningVisual(
@@ -394,6 +400,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 item {
                     LastPhraseCard(
                         lastPhrase = voice.lastPhrase,
+                        aliasMatch = voice.aliasMatch,
                         status = voice.status,
                         grammarStats = voice.grammarStats,
                         freeMode = voice.freeMode,
@@ -432,6 +439,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     items(items = commands, key = { it.id }) { command ->
                         CommandCard(
                             command = command,
+                            slangEntries = slangEntries,
                             onEdit = {
                                 editingCommand = command
                                 showEditor = true
@@ -530,6 +538,7 @@ fun MainScreen(viewModel: MainViewModel) {
                 closeSlangEditor()
             },
             onRecordAlias = { viewModel.captureSlangAlias() },
+            onStopCapture = { viewModel.stopAliasCapture() },
             onConsumeCapture = { viewModel.resetAliasCapture() }
         )
     }
@@ -662,7 +671,8 @@ private fun Header(versionName: String) {
         Spacer(Modifier.width(10.dp))
         Surface(
             shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
         ) {
             Text(
                 text = "v$versionName",
@@ -680,19 +690,32 @@ private fun ListeningControlCard(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(28.dp)
+    val primary = MaterialTheme.colorScheme.primary
+    var cardModifier = Modifier
+        .fillMaxWidth()
+    if (visual.neon) {
+        cardModifier = cardModifier.shadow(
+            elevation = 18.dp,
+            shape = shape,
+            ambientColor = primary.copy(alpha = 0.75f),
+            spotColor = primary.copy(alpha = 0.75f)
+        )
+    }
+    cardModifier = cardModifier
+        .clip(shape)
+        .clickable(
+            enabled = visual.enabled,
+            role = Role.Button,
+            onClick = onClick
+        )
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .clickable(
-                enabled = visual.enabled,
-                role = Role.Button,
-                onClick = onClick
-            ),
+        modifier = cardModifier,
         shape = shape,
         color = visual.container,
         contentColor = visual.content,
-        border = visual.borderColor?.let { BorderStroke(1.dp, it) }
+        border = visual.borderColor?.let {
+            BorderStroke(if (visual.neon) 1.5.dp else 1.dp, it)
+        }
     ) {
         Column(
             modifier = Modifier
@@ -704,7 +727,14 @@ private fun ListeningControlCard(
                 modifier = Modifier
                     .size(78.dp)
                     .clip(CircleShape)
-                    .background(visual.iconBackground),
+                    .background(visual.iconBackground)
+                    .then(
+                        if (visual.neon) {
+                            Modifier.border(1.5.dp, visual.iconTint, CircleShape)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 if (visual.showSpinner) {
@@ -863,7 +893,8 @@ private fun FeedbackCard(feedback: String) {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -888,6 +919,7 @@ private fun FeedbackCard(feedback: String) {
 @Composable
 private fun LastPhraseCard(
     lastPhrase: String,
+    aliasMatch: String,
     status: ListenerStatus,
     grammarStats: GrammarStats,
     freeMode: Boolean,
@@ -907,7 +939,8 @@ private fun LastPhraseCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -941,6 +974,15 @@ private fun LastPhraseCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (aliasMatch.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = aliasMatch,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             Spacer(Modifier.height(8.dp))
             Text(
                 text = if (freeMode) {
@@ -960,7 +1002,10 @@ private fun LastPhraseCard(
             )
             TextButton(
                 onClick = onShowGrammar,
-                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary
+                )
             ) {
                 Text(
                     text = "Ver gramática activa",
@@ -980,7 +1025,8 @@ private fun FreeModeCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier
@@ -997,10 +1043,11 @@ private fun FreeModeCard(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (enabled) {
-                        "Vosk usa Recognizer(model, 16000f) sin gramática. " +
-                            "Prueba a decir «siguiente», «atrás» o «chueco» para diagnosticar."
+                        "Activo y guardado: Vosk usa Recognizer(model, 16000f) sin gramática para " +
+                            "escuchar libremente sin forzar las palabras hacia tus comandos."
                     } else {
-                        "Solo diagnóstico: Vosk usa la gramática restringida de tus comandos y jerga."
+                        "Si lo activas, Vosk escucha sin gramática restringida y no fuerza tus frases. " +
+                            "La preferencia se guarda en el teléfono."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1076,7 +1123,8 @@ private fun AccessibilityCard(onEnable: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1186,14 +1234,19 @@ private fun EmptyCommandsCard() {
 @Composable
 private fun CommandCard(
     command: VoiceCommand,
+    slangEntries: List<SlangEntry>,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val aliasPhrases = remember(command, slangEntries) {
+        expandedAliasPhrases(command, slangEntries)
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -1241,6 +1294,16 @@ private fun CommandCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            if (aliasPhrases.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Alias activos: " +
+                        aliasPhrases.joinToString(", ") { "\"$it\"" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                )
+            }
 
             Spacer(Modifier.height(4.dp))
             Row(
@@ -1353,7 +1416,8 @@ private fun SectionSwitcher(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier
@@ -1503,7 +1567,8 @@ private fun SlangCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp)
@@ -1604,7 +1669,8 @@ private fun DictionaryInfoCard() {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

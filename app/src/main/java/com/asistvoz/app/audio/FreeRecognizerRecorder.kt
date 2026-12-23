@@ -29,7 +29,8 @@ object FreeRecognizerRecorder {
 
     suspend fun capture(
         context: Context,
-        durationMs: Long = 3000L,
+        durationMs: Long = 2000L,
+        stopRequested: () -> Boolean = { false },
         onProgress: (Float) -> Unit = {}
     ): String = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
@@ -83,7 +84,7 @@ object FreeRecognizerRecorder {
 
             while (isActive) {
                 val elapsed = SystemClock.elapsedRealtime() - startedAt
-                if (elapsed >= durationMs) break
+                if (elapsed >= durationMs || stopRequested()) break
 
                 val read = record.read(samples, 0, samples.size)
                 if (read < 0) {
@@ -111,7 +112,7 @@ object FreeRecognizerRecorder {
             notifyProgress(onProgress, 1f)
 
             val raw = parts.joinToString(" ").trim()
-            val normalized = TextNormalizer.normalizePhrase(raw)
+            val normalized = collapseRepeatedTokens(TextNormalizer.normalizePhrase(raw))
             // "[unk]" se normaliza a "unk": no es un alias fonético útil.
             if (normalized == "unk") "" else normalized
         } finally {
@@ -130,4 +131,16 @@ object FreeRecognizerRecorder {
 
     private fun parseText(json: String, key: String): String =
         runCatching { JSONObject(json).optString(key, "").trim() }.getOrDefault("")
+
+    /** Evita transcripciones como «chueco chueco chueco» al repetir palabras seguidas. */
+    private fun collapseRepeatedTokens(text: String): String {
+        if (text.isBlank()) return ""
+        val result = ArrayList<String>()
+        for (token in text.split(' ')) {
+            if (token.isBlank()) continue
+            if (result.lastOrNull() == token) continue
+            result.add(token)
+        }
+        return result.joinToString(" ")
+    }
 }

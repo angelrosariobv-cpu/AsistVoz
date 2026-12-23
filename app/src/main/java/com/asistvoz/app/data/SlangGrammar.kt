@@ -58,6 +58,91 @@ internal fun grammarStatsFor(
     slangEntries: List<SlangEntry>
 ): GrammarStats = buildGrammarPreview(commands, slangEntries).stats
 
+/**
+ * Frases expandidas con alias que se generan para un comando concreto.
+ * Sirve para mostrar «Alias activos: ...» en la tarjeta del comando.
+ */
+internal fun expandedAliasPhrases(
+    command: VoiceCommand,
+    slangEntries: List<SlangEntry>
+): List<String> {
+    if (slangEntries.isEmpty()) return emptyList()
+    val originals = command.phrases
+        .map { TextNormalizer.normalizePhrase(it) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val lookup = buildExpandedLookup(listOf(command), slangEntries)
+    return lookup.keys.filter { it !in originals }
+}
+
+/**
+ * Mapa frase expandida (con alias) -> texto visible de traducción, por
+ * ejemplo: "llama al mas chueco" -> «"chueco" → ejecutó "llama al mas cueco"».
+ */
+internal fun buildAliasDescriptions(
+    commands: List<VoiceCommand>,
+    slangEntries: List<SlangEntry>
+): Map<String, String> {
+    val slangByWord = buildSlangAliasIndex(slangEntries)
+    if (slangByWord.isEmpty()) return emptyMap()
+    val lookup = buildExpandedLookup(commands, slangEntries)
+    val descriptions = LinkedHashMap<String, String>()
+    for ((phrase, command) in lookup) {
+        if (command.phrases.any { TextNormalizer.normalizePhrase(it) == phrase }) continue
+        val description = describeAliasUsage(phrase, command, slangByWord) ?: continue
+        descriptions[phrase] = description
+    }
+    return descriptions
+}
+
+private fun describeAliasUsage(
+    recognized: String,
+    command: VoiceCommand,
+    slangByWord: Map<String, List<String>>
+): String? {
+    val recognizedTokens = recognized.split(' ')
+    for (rawPhrase in command.phrases) {
+        val original = TextNormalizer.normalizePhrase(rawPhrase)
+        if (original.isEmpty() || original == recognized) continue
+        val tokens = original.split(' ').toMutableList()
+        if (tokens.size != recognizedTokens.size) continue
+        val usedAliases = mutableListOf<String>()
+        var attempts = 0
+
+        fun search(index: Int): Boolean {
+            if (++attempts > 2000) return false
+            if (index == tokens.size) {
+                return usedAliases.isNotEmpty() &&
+                    tokens.joinToString(" ") == recognized
+            }
+            val originalToken = tokens[index]
+            val aliases = slangByWord[originalToken]
+            if (aliases != null) {
+                for (alias in aliases) {
+                    val previous = tokens[index]
+                    tokens[index] = alias
+                    usedAliases.add(alias)
+                    if (search(index + 1)) return true
+                    usedAliases.removeAt(usedAliases.lastIndex)
+                    tokens[index] = previous
+                }
+                // También puede que otra palabra de la frase sea la que cambió.
+                val previous = tokens[index]
+                tokens[index] = originalToken
+                if (search(index + 1)) return true
+                tokens[index] = previous
+                return false
+            }
+            return search(index + 1)
+        }
+
+        if (search(0)) {
+            return "\"${usedAliases.joinToString(", ")}\" → ejecutó \"$original\""
+        }
+    }
+    return null
+}
+
 /** Construye el JSON exacto de gramática y su resumen desde los datos guardados. */
 internal fun buildGrammarPreview(
     commands: List<VoiceCommand>,

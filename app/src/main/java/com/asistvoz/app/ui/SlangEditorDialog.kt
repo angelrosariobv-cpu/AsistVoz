@@ -59,11 +59,13 @@ fun SlangEditorDialog(
     onDismiss: () -> Unit,
     onSave: (SlangEntry) -> Unit,
     onRecordAlias: () -> Unit,
+    onStopCapture: () -> Unit,
     onConsumeCapture: () -> Unit
 ) {
     var word by remember(entry?.id) { mutableStateOf(entry?.word.orEmpty()) }
     var aliases by remember(entry?.id) { mutableStateOf(entry?.aliases ?: emptyList()) }
     var newAlias by remember(entry?.id) { mutableStateOf("") }
+    var captureHint by remember(entry?.id) { mutableStateOf<String?>(null) }
     var wordError by remember(entry?.id) { mutableStateOf<String?>(null) }
     var aliasError by remember(entry?.id) { mutableStateOf<String?>(null) }
 
@@ -93,7 +95,11 @@ fun SlangEditorDialog(
     val capturedAlias = (captureState as? AliasCaptureState.Success)?.alias
     LaunchedEffect(capturedAlias) {
         if (capturedAlias != null) {
-            addAlias(capturedAlias, fromCapture = true)
+            // No se guarda sola: se coloca en el campo editable para que el
+            // usuario la revise o corrija antes de añadirla.
+            newAlias = capturedAlias
+            aliasError = null
+            captureHint = "Vosk capturó «$capturedAlias». Revísalo o edítalo y pulsa Añadir."
             onConsumeCapture()
         }
     }
@@ -241,7 +247,7 @@ fun SlangEditorDialog(
                     when (captureState) {
                         AliasCaptureState.Idle -> {
                             Text(
-                                text = "Se pausa la escucha si está activa y Vosk escucha en modo libre durante 3 s. Lo que transcriba se añade como alias.",
+                                text = "Se pausa la escucha si está activa y Vosk escucha en modo libre durante 2 s (o pulsa Detener). Lo que transcriba se coloca en el campo editable de abajo.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -270,10 +276,17 @@ fun SlangEditorDialog(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Escuchando 3 s… di la palabra ahora (${(captureState.progress.coerceIn(0f, 1f) * 100f).roundToInt()} %)",
+                                text = "Escuchando 2 s… di la palabra ahora (${(captureState.progress.coerceIn(0f, 1f) * 100f).roundToInt()} %)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onStopCapture,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Detener")
+                            }
                         }
 
                         is AliasCaptureState.Success -> {
@@ -313,7 +326,7 @@ fun SlangEditorDialog(
                                 aliasError = null
                             },
                             modifier = Modifier.weight(1f),
-                            label = { Text("Añadir alias manualmente") },
+                            label = { Text("Alias (editable)") },
                             placeholder = { Text("chucha") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
@@ -322,7 +335,12 @@ fun SlangEditorDialog(
                         )
                         Spacer(Modifier.width(8.dp))
                         Button(
-                            onClick = { if (addAlias(newAlias)) newAlias = "" },
+                            onClick = {
+                                if (addAlias(newAlias)) {
+                                    newAlias = ""
+                                    captureHint = null
+                                }
+                            },
                             shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
                         ) {
@@ -334,6 +352,15 @@ fun SlangEditorDialog(
                             Spacer(Modifier.width(4.dp))
                             Text("Añadir")
                         }
+                    }
+
+                    if (captureHint != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = captureHint.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
 
                     if (aliasError != null) {
