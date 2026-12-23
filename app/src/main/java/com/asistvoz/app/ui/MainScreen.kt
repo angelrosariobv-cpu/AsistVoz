@@ -74,6 +74,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
+import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.update.AppUpdater
@@ -384,7 +385,11 @@ fun MainScreen(viewModel: MainViewModel) {
                 }
 
                 item {
-                    LastPhraseCard(lastPhrase = voice.lastPhrase, status = voice.status)
+                    LastPhraseCard(
+                        lastPhrase = voice.lastPhrase,
+                        status = voice.status,
+                        grammarStats = voice.grammarStats
+                    )
                 }
 
                 if (!ignoringBattery) {
@@ -812,13 +817,14 @@ private fun FeedbackCard(feedback: String) {
 @Composable
 private fun LastPhraseCard(
     lastPhrase: String,
-    status: ListenerStatus
+    status: ListenerStatus,
+    grammarStats: GrammarStats
 ) {
     val hasPhrase = lastPhrase.isNotBlank()
-    val isUnknown = lastPhrase == "(no reconocido)"
+    val isUnknown = lastPhrase == "[unk]" || lastPhrase == "(no reconocido)"
     val helper = when {
         hasPhrase && !isUnknown -> "Así es como Vosk está entendiendo tu voz."
-        hasPhrase && isUnknown -> "Vosk oyó algo que no coincide con tus frases. Prueba a decirlo más cerca del micrófono."
+        hasPhrase && isUnknown -> "Vosk oyó voz pero no coincidió con ninguna frase de la gramática."
         status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
         status == ListenerStatus.LOADING -> "La tarjeta se actualizará en cuanto Vosk reconozca algo."
         else -> "Activa la escucha para empezar a probar tus comandos."
@@ -861,6 +867,13 @@ private fun LastPhraseCard(
                 text = helper,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Gramática activa: ${grammarStats.phraseCount} frases | " +
+                    "${grammarStats.aliasCount} alias",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
             )
         }
     }

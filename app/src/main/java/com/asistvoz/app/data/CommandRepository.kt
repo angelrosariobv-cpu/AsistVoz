@@ -23,20 +23,26 @@ object CommandRepository {
             prefs.edit()
                 .putString(KEY_COMMANDS, serialize(defaults))
                 .putBoolean(KEY_INITIALIZED, true)
-                .apply()
+                .commit()
             return defaults
         }
         parseCommands(prefs.getString(KEY_COMMANDS, null))
     }
 
-    fun saveCommands(context: Context, commands: List<VoiceCommand>) = synchronized(lock) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(KEY_COMMANDS, serialize(commands))
-            .putBoolean(KEY_INITIALIZED, true)
-            .apply()
+    fun saveCommands(context: Context, commands: List<VoiceCommand>) {
+        val appContext = context.applicationContext
+        synchronized(lock) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            // commit() garantiza que el servicio lea los datos frescos al
+            // instante, aunque viva en otra instancia o proceso.
+            prefs.edit()
+                .putString(KEY_COMMANDS, serialize(commands))
+                .putBoolean(KEY_INITIALIZED, true)
+                .commit()
+        }
+        GrammarRevision.bump(appContext)
         // Recarga la gramática en caliente si el servicio está escuchando.
-        com.asistvoz.app.audio.VoiceListenerService.notifyGrammarChanged(context.applicationContext)
+        com.asistvoz.app.audio.VoiceListenerService.notifyGrammarChanged(appContext)
     }
 
     /**

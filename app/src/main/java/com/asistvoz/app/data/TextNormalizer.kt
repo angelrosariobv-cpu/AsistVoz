@@ -4,36 +4,40 @@ import java.text.Normalizer
 import java.util.Locale
 
 /**
- * Normaliza frases para Vosk: minúsculas, sin tildes (á é í ó ú), sin signos de
- * puntuación y con espacios simples. Se conservan la ñ y la diéresis (ü) porque
- * forman parte de palabras del vocabulario español (mañana, pingüino, etc.).
+ * Normaliza frases para Vosk: minúsculas, sin tildes ni diéresis, sin signos
+ * de puntuación y con espacios simples.
+ *
+ * Se descompone en NFD y se eliminan las marcas combinantes, de modo que
+ * "á" -> "a", "ü" -> "u" y "ñ" -> "n". El modelo pequeño de español de Vosk
+ * usa vocabulario ASCII sin tildes ni "ñ" (por ejemplo "manana", "accion"),
+ * así que esta forma normalizada es la que debe entrar en la gramática y la
+ * que se usa al comparar lo reconocido.
  */
 object TextNormalizer {
-
-    private val accentMap: Map<Char, Char> = mapOf(
-        'á' to 'a', 'à' to 'a', 'ä' to 'a', 'â' to 'a', 'ã' to 'a',
-        'é' to 'e', 'è' to 'e', 'ë' to 'e', 'ê' to 'e',
-        'í' to 'i', 'ì' to 'i', 'ï' to 'i', 'î' to 'i',
-        'ó' to 'o', 'ò' to 'o', 'ö' to 'o', 'ô' to 'o', 'õ' to 'o',
-        'ú' to 'u', 'ù' to 'u', 'û' to 'u',
-        'ç' to 'c'
-    )
 
     private val multiSpace = Regex("\\s+")
 
     fun normalizePhrase(input: String): String {
         if (input.isBlank()) return ""
-        val lowered = Normalizer.normalize(input, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+        val lowered = Normalizer.normalize(input, Normalizer.Form.NFD)
+            .lowercase(Locale.ROOT)
         val out = StringBuilder(lowered.length)
         for (ch in lowered) {
-            val mapped = accentMap[ch] ?: ch
             when {
-                mapped in 'a'..'z' || mapped in '0'..'9' || mapped == 'ñ' || mapped == 'ü' -> out.append(mapped)
-                mapped.isWhitespace() -> out.append(' ')
-                else -> out.append(' ')
+                ch in 'a'..'z' || ch in '0'..'9' -> out.append(ch)
+                isCombiningMark(ch) -> Unit // quita tildes, diéresis y virgulillas
+                ch.isWhitespace() -> out.append(' ')
+                else -> out.append(' ') // puntuación y símbolos -> separador
             }
         }
-        return out.toString().replace(multiSpace, " ").trim()
+        return out.toString().trim().replace(multiSpace, " ")
+    }
+
+    private fun isCombiningMark(ch: Char): Boolean = when (Character.getType(ch)) {
+        Character.NON_SPACING_MARK.toInt(),
+        Character.COMBINING_SPACING_MARK.toInt(),
+        Character.ENCLOSING_MARK.toInt() -> true
+        else -> false
     }
 
     /**

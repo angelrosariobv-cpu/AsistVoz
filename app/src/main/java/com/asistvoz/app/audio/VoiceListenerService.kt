@@ -24,11 +24,15 @@ import com.asistvoz.app.MainActivity
 import com.asistvoz.app.R
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.GrammarRevision
+import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangDictionaryRepository
+import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.buildExpandedLookup
 import com.asistvoz.app.data.buildGrammarFromLookup
+import com.asistvoz.app.data.countSlangAliases
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -44,7 +48,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Usa foregroundServiceType="microphone" (obligatorio en Android 14).
  * - Mantiene una notificación persistente de baja prioridad con acción «Detener».
  * - Reconstruye la gramática restringida con las frases de todos los comandos
- *   guardados + "[unk]" y la recarga en caliente cuando cambian los comandos.
+ *   guardados + "[unk]" y la recarga en caliente cuando cambian los comandos o
+ *   el diccionario de jerga. La recarga se dispara por ACTION_RELOAD_GRAMMAR y
+ *   además se comprueba una revisión persistente en SharedPreferences, de modo
+ *   que nunca se usa una copia vieja en memoria.
  * - Aplica un enfriamiento de 2 s por acción para no ejecutar dos veces seguidas
  *   el mismo comando.
  */
@@ -64,6 +71,14 @@ class VoiceListenerService : Service() {
 
     @Volatile
     private var sessionActive = false
+
+    private data class GrammarSnapshot(
+        val commands: List<VoiceCommand>,
+        val slangEntries: List<SlangEntry>,
+        val lookup: Map<String, VoiceCommand>,
+        val grammarJson: String,
+        val stats: GrammarStats
+    )
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -98,6 +113,7 @@ class VoiceListenerService : Service() {
             PackageManager.PERMISSION_GRANTED
         ) {
             VoiceStateStore.markError("Falta el permiso de micrófono. Actívalo para poder escuchar comandos.")
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -106,6 +122,7 @@ class VoiceListenerService : Service() {
             VoiceStateStore.markError(
                 "El modelo de voz todavía no está listo. Espera a que termine de cargarse."
             )
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -116,6 +133,7 @@ class VoiceListenerService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "No se pudo iniciar el servicio en primer plano", e)
             VoiceStateStore.markError("No se pudo iniciar la escucha en segundo plano.")
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -134,20 +152,31 @@ class VoiceListenerService : Service() {
 
     override fun onDestroy() {
         stopRequested.set(true)
-        isRunning = false
-        sessionActive = false
+        reportStoppedIfNeeded()
         audioRecord?.let { record -> runCatching { record.stop() } }
-        audioThread?.interrupt()
+        val thread = audioThread
+        thread?.interrupt()
+        // Espera breve a que el hilo termine de liberar AudioRecord y Vosk
+        // antes de dar el servicio por detenido (evita que la grabación libre
+        // del diccionario compita por el micrófono).
+        if (thread != null && thread !== Thread.currentThread()) {
+            runCatching { thread.join(1500L) }
+        }
+        audioThread = null
+        sessionActive = false
+        isRunning = false
         executor?.release()
         executor = null
 
+        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
+        super.onDestroy()
+    }
+
+    private fun reportStoppedIfNeeded() {
         val status = VoiceStateStore.state.value.status
         if (status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING) {
             VoiceStateStore.markStopped()
         }
-
-        runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
-        super.onDestroy()
     }
 
     private fun stopListening() {
@@ -221,6 +250,23 @@ class VoiceListenerService : Service() {
     }
 
     /**
+     * Lee siempre los comandos y la jerga frescos desde SharedPreferences.
+     * No se guarda ninguna copia en memoria entre recargas.
+     */
+    private fun loadGrammarSnapshot(): GrammarSnapshot {
+        val appContext = applicationContext
+        val commands = CommandRepository.loadCommands(appContext)
+        val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
+        val lookup = buildExpandedLookup(commands, slangEntries)
+        val grammarJson = buildGrammarFromLookup(lookup)
+        val stats = GrammarStats(
+            phraseCount = lookup.size,
+            aliasCount = countSlangAliases(slangEntries)
+        )
+        return GrammarSnapshot(commands, slangEntries, lookup, grammarJson, stats)
+    }
+
+    /**
      * Hilo dedicado de reconocimiento: carga el modelo, abre el micrófono a
      * 16 kHz mono PCM 16 bits y alimenta a Vosk con la gramática restringida.
      */
@@ -231,12 +277,11 @@ class VoiceListenerService : Service() {
         var failed = false
 
         try {
+            val revisionBeforeLoad = GrammarRevision.current(applicationContext)
+            val initialSnapshot = loadGrammarSnapshot()
             reloadRequested.set(false)
-            var commands = CommandRepository.loadCommands(applicationContext)
-            var lookup = buildExpandedLookup(
-                commands,
-                SlangDictionaryRepository.loadEntries(applicationContext)
-            )
+            var lookup = initialSnapshot.lookup
+            var loadedRevision = revisionBeforeLoad
 
             val loadedModel = Model(ModelInstaller.modelDir(applicationContext).absolutePath)
             model = loadedModel
@@ -244,9 +289,16 @@ class VoiceListenerService : Service() {
             var activeRecognizer = Recognizer(
                 loadedModel,
                 SAMPLE_RATE.toFloat(),
-                buildGrammarFromLookup(lookup)
+                initialSnapshot.grammarJson
             )
             recognizer = activeRecognizer
+            VoiceStateStore.setGrammarStats(initialSnapshot.stats)
+            Log.i(
+                TAG,
+                "Gramática inicial: ${initialSnapshot.stats.phraseCount} frases, " +
+                    "${initialSnapshot.stats.aliasCount} alias, " +
+                    "${initialSnapshot.commands.size} comandos"
+            )
 
             if (stopRequested.get()) return
 
@@ -288,28 +340,38 @@ class VoiceListenerService : Service() {
             val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
 
             while (!stopRequested.get()) {
-                if (reloadRequested.getAndSet(false)) {
+                val latestRevision = GrammarRevision.current(applicationContext)
+                val explicitReload = reloadRequested.getAndSet(false)
+                if (explicitReload || latestRevision != loadedRevision) {
                     try {
-                        val updatedCommands = CommandRepository.loadCommands(applicationContext)
-                        val updatedSlang = SlangDictionaryRepository.loadEntries(applicationContext)
-                        val updatedLookup = buildExpandedLookup(updatedCommands, updatedSlang)
+                        val updated = loadGrammarSnapshot()
                         val updatedRecognizer = Recognizer(
                             loadedModel,
                             SAMPLE_RATE.toFloat(),
-                            buildGrammarFromLookup(updatedLookup)
+                            updated.grammarJson
                         )
                         val previous = activeRecognizer
                         activeRecognizer = updatedRecognizer
                         recognizer = updatedRecognizer
                         runCatching { previous.close() }
-                        commands = updatedCommands
-                        lookup = updatedLookup
+                        lookup = updated.lookup
+                        loadedRevision = latestRevision
+                        VoiceStateStore.setGrammarStats(updated.stats)
                         VoiceStateStore.setActionFeedback(
-                            "Gramática actualizada (${commands.size} comandos, " +
-                                "${updatedSlang.size} entradas de jerga)."
+                            "Gramática actualizada: ${updated.stats.phraseCount} frases, " +
+                                "${updated.stats.aliasCount} alias " +
+                                "(${updated.commands.size} comandos)."
+                        )
+                        Log.i(
+                            TAG,
+                            "Gramática recargada: ${updated.stats.phraseCount} frases, " +
+                                "${updated.stats.aliasCount} alias, " +
+                                "${updated.commands.size} comandos"
                         )
                     } catch (e: Exception) {
                         Log.e(TAG, "No se pudo recargar la gramática", e)
+                        // Evita reintentar en bucle hasta el próximo cambio.
+                        loadedRevision = latestRevision
                         VoiceStateStore.setActionFeedback(
                             "No se pudo actualizar la gramática; se mantiene la anterior."
                         )
@@ -347,6 +409,7 @@ class VoiceListenerService : Service() {
             runCatching { recognizer?.close() }
             runCatching { model?.close() }
             sessionActive = false
+            isRunning = false
             if (failed) stopSelf()
         }
     }
@@ -356,11 +419,18 @@ class VoiceListenerService : Service() {
         lookup: Map<String, VoiceCommand>,
         lastExecutionByAction: EnumMap<ActionType, Long>
     ) {
-        val normalized = TextNormalizer.normalizePhrase(rawText)
-        if (normalized.isEmpty() || normalized == "unk") return
-
         val display = displayText(rawText)
-        if (display.isNotEmpty()) VoiceStateStore.setLastPhrase(display)
+        if (display.isEmpty()) return
+
+        val normalized = TextNormalizer.normalizePhrase(rawText)
+        if (normalized.isEmpty() || normalized == "unk" || display == "[unk]") {
+            // Vosk oyó voz pero la descartó: mostrarlo permite comprobar que
+            // el micrófono sí está captando audio.
+            VoiceStateStore.setLastPhrase("[unk]")
+            return
+        }
+
+        VoiceStateStore.setLastPhrase(display)
 
         val command = lookup[normalized] ?: return
 
@@ -381,7 +451,8 @@ class VoiceListenerService : Service() {
 
     private fun displayText(raw: String): String {
         val cleaned = raw.trim()
-        return if (cleaned.isEmpty() || cleaned == "[unk]") "" else cleaned
+        if (cleaned.isEmpty()) return ""
+        return if (cleaned == "[unk]" || cleaned == "unk") "[unk]" else cleaned
     }
 
     private fun humanizeError(t: Throwable): String {
@@ -417,12 +488,13 @@ class VoiceListenerService : Service() {
         fun isSessionRunning(): Boolean = isRunning
 
         /**
-         * Avisa al servicio (si está activo) de que los comandos o el
-         * diccionario cambiaron para que recargue la gramática en caliente
-         * sin reiniciar la app.
+         * Envía siempre una acción explícita al servicio para que recree el
+         * Recognizer en caliente con los datos frescos de SharedPreferences.
+         * Si el servicio está activo, ACTION_RELOAD_GRAMMAR fuerza la recarga
+         * aunque la revisión persistente no haya cambiado; si no está activo,
+         * simplemente se detiene sin iniciar la escucha.
          */
         fun notifyGrammarChanged(context: Context) {
-            if (!isRunning) return
             val appContext = context.applicationContext
             val intent = Intent(appContext, VoiceListenerService::class.java)
                 .setAction(ACTION_RELOAD_GRAMMAR)

@@ -37,11 +37,14 @@ object SlangDictionaryRepository {
         synchronized(lock) {
             val array = JSONArray()
             normalized.forEach { array.put(it.toJson()) }
+            // commit() garantiza que el servicio lea los datos frescos al
+            // instante, aunque viva en otra instancia o proceso.
             appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_ENTRIES, array.toString())
-                .apply()
+                .commit()
         }
+        GrammarRevision.bump(appContext)
 
         // Recarga la gramática de Vosk si el servicio está escuchando.
         VoiceListenerService.notifyGrammarChanged(appContext)

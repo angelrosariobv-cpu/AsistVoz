@@ -5,13 +5,20 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 ## Características
 
 - Escucha en segundo plano con servicio en primer plano (`foregroundServiceType="microphone"`) y notificación persistente de baja prioridad con acción **Detener**.
-- Gramática restringida dinámica: se construye un array JSON con todas las frases normalizadas de los comandos guardados + `[unk]` y se pasa a `Recognizer(model, 16000f, grammarJson)`. Al añadir, editar o borrar comandos se recarga en caliente sin reiniciar la app.
+- Gramática restringida dinámica: se construye un array JSON con todas las frases normalizadas de los comandos guardados (originales y variantes expandidas por el diccionario de jerga) + `[unk]` y se pasa a `Recognizer(model, 16000f, grammarJson)`. Al añadir, editar o borrar comandos o entradas de jerga se envía `ACTION_RELOAD_GRAMMAR` y se comprueba una revisión persistente para recargar en caliente sin reiniciar la app.
 - Enfriamiento de 2 000 ms por acción para evitar ejecuciones duplicadas.
 - Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), abrir un contacto de WhatsApp (`ABRIR_CHAT_WHATSAPP`, visible como **Abrir contacto (WhatsApp)**), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
 - **Abrir contacto (WhatsApp):** lanza `https://api.whatsapp.com/send?phone=<número>` con `setPackage("com.whatsapp")` y `FLAG_ACTIVITY_NEW_TASK`. Si el número ya incluye el código de país (`507` u otro, normalmente más de 8 dígitos) se conserva; si es un número local de 8 dígitos o menos se le antepone `507`. El servicio de escucha sigue funcionando con normalidad; no se pausa el micrófono.
 - **Compatibilidad:** si una versión anterior guardó un comando con la acción `LLAMAR_WHATSAPP`, al cargarlo se trata automáticamente como `ABRIR_CHAT_WHATSAPP` sin borrarlo ni producir errores.
 - **Selector de contactos:** en el diálogo de comando, para `LLAMAR_CONTACTO` y `ABRIR_CHAT_WHATSAPP` se mantiene el campo manual y se añade el botón **Elegir contacto**. Abre el selector nativo de teléfonos (`ACTION_PICK` sobre `CommonDataKinds.Phone.CONTENT_URI`), limpia espacios/guiones del número, lo rellena y muestra el nombre del contacto elegido.
 - **Selector de aplicaciones:** para `ABRIR_APP` se mantiene el campo de `packageName` y se añade **Elegir aplicación**, que abre un diálogo con búsqueda y la lista alfabética de apps con `MAIN`/`LAUNCHER` (icono, nombre y `packageName`). Al tocar una app se rellena el paquete automáticamente. La visibilidad en Android 11+ se apoya en `<queries>` con el intent `MAIN`/`LAUNCHER`.
+- **Recarga de gramática y depuración (v1.0.8):**
+  - Cada vez que se guarda, edita o elimina un comando o una entrada del diccionario de jerga se guarda con `commit()` y se envía explícitamente `ACTION_RELOAD_GRAMMAR` a `VoiceListenerService`, que recrea el `Recognizer` con la gramática nueva. Además se incrementa una revisión persistente (`GrammarRevision`) que el servicio comprueba en caliente, de modo que la recarga no se pierde aunque el intent no llegue o el servicio esté en otra instancia.
+  - El servicio lee siempre comandos y jerga frescos desde SharedPreferences, nunca de una copia en memoria.
+  - `TextNormalizer` pasa a normalizar a ASCII: minúsculas, sin tildes ni diéresis (`ñ` → `n`, `ü` → `u`), sin puntuación y con espacios simples, para que coincida con el vocabulario del modelo pequeño de Vosk.
+  - La gramática expandida por jerga se usa tanto en el JSON de Vosk como en el mapa de búsqueda de comandos (por ejemplo, `apagate xuxa` + `xuxa → chucha, sucha` genera `apagate chucha` y `apagate sucha`).
+  - Al grabar cómo lo escucha Vosk desde el diccionario se detiene por completo el servicio de fondo y se espera a que libere el micrófono antes de abrir el reconocedor libre; al terminar se reanuda la escucha con la gramática actualizada.
+  - La tarjeta «Última frase detectada» muestra debajo **Gramática activa: X frases | Y alias** y deja visible `[unk]` cuando Vosk oye voz pero no coincide con ninguna frase.
 - **Controles de sistema, audio, música, temporizador y mensajes (v1.0.7):**
   - `BLOQUEAR_PANTALLA` y `MENU_APAGADO` mediante `AsistVozAccessibilityService` (`GLOBAL_ACTION_LOCK_SCREEN` y `GLOBAL_ACTION_POWER_DIALOG`). Si el servicio no está activo, se muestra un aviso y se abren los ajustes de Accesibilidad. En la pantalla principal aparece el botón **Activar accesibilidad** mientras no esté habilitado.
   - `MODO_SILENCIO`, `MODO_VIBRAR`, `MODO_NORMAL`, `SUBIR_VOLUMEN` y `BAJAR_VOLUMEN` con `AudioManager`. El modo silencio comprueba el acceso a «No molestar» y redirige a sus ajustes si falta.
@@ -26,7 +33,7 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
   - Botón **🎙️ Grabar cómo lo escucha Vosk**: pausa la escucha, abre un `Recognizer(model, 16000f)` en modo libre durante 3 s, captura la transcripción y la añade como alias. También permite añadir o quitar alias a mano.
   - Expansión automática de la gramática: si una palabra de una frase coincide con una entrada, se generan combinaciones con sus alias (producto cartesiano si hay varias) apuntando al comando original. Límites: 12 alias por palabra, 24 variantes por frase y 400 frases en la gramática. Al guardar cambios se recarga la gramática en caliente.
 - Autoactualizador integrado: consulta `https://api.github.com/repos/angelrosariobv-cpu/AsistVoz/releases/latest`, compara la versión, descarga el APK con barra de progreso y abre el instalador mediante `FileProvider`.
-- Tema oscuro Material 3, botón central de escucha con estados **Escuchando / Detenido / Cargando modelo**, tarjeta de última frase detectada, aviso de optimización de batería y versión visible.
+- Tema oscuro Material 3, botón central de escucha con estados **Escuchando / Detenido / Cargando modelo**, tarjeta de última frase detectada (con **Gramática activa: X frases | Y alias** y `[unk]` visible), aviso de optimización de batería y versión visible.
 
 ## Comandos precargados
 
@@ -37,7 +44,7 @@ En el primer inicio se crean dos comandos:
 | `cell proyectate` | Encender linterna | `cel proyectate`, `cel proyecta`, `cell proyecta` |
 | `apagate` | Apagar linterna | `apaga` |
 
-> Nota: el vocabulario del modelo pequeño de español no contiene `proyectate` ni `apagate` como palabras sueltas, y Vosk ignora las palabras desconocidas de una gramática. Por eso los comandos de ejemplo incluyen variantes que sí existen en el vocabulario y que Vosk devuelve al pronunciar esas mismas frases (`cel proyecta`, `apaga`). Para tus propios comandos usa palabras claras del español; las tildes se eliminan automáticamente y se conservan `ñ` y `ü`.
+> Nota: el vocabulario del modelo pequeño de español no contiene `proyectate` ni `apagate` como palabras sueltas, y Vosk ignora las palabras desconocidas de una gramática. Por eso los comandos de ejemplo incluyen variantes que sí existen en el vocabulario y que Vosk devuelve al pronunciar esas mismas frases (`cel proyecta`, `apaga`). Para tus propios comandos usa palabras claras del español; `TextNormalizer` pasa todo a minúsculas ASCII sin tildes, diéresis ni puntuación (`ñ` → `n`, `ü` → `u`), que es como Vosk guarda su vocabulario.
 
 ## Compilación con GitHub Actions
 

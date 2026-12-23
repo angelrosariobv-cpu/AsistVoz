@@ -24,6 +24,7 @@ import com.asistvoz.app.data.CommandRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.data.grammarStatsFor
 import com.asistvoz.app.update.AppUpdater
 import com.asistvoz.app.update.UpdateCheckResult
 import com.asistvoz.app.update.UpdateInfo
@@ -112,6 +113,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         _commands.value = CommandRepository.loadCommands(app)
+        refreshGrammarStats()
         refreshBatteryOptimization()
         refreshAccessibilityStatus()
         prepareModel()
@@ -172,13 +174,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopListening() {
-        val wasActive = VoiceStateStore.state.value.isActive
+        val wasActive = VoiceStateStore.state.value.isActive ||
+            VoiceListenerService.isSessionRunning()
         VoiceStateStore.setStopped()
         if (wasActive) {
-            val intent = Intent(app, VoiceListenerService::class.java)
+            val stopIntent = Intent(app, VoiceListenerService::class.java)
                 .setAction(VoiceListenerService.ACTION_STOP)
-            runCatching { app.startService(intent) }
+            runCatching { app.startService(stopIntent) }
+                .onFailure {
+                    // Si el arranque del intent está restringido, detener el
+                    // servicio directamente también libera el micrófono.
+                    runCatching {
+                        app.stopService(Intent(app, VoiceListenerService::class.java))
+                    }
+                }
         }
+    }
+
+    private fun refreshGrammarStats() {
+        VoiceStateStore.setGrammarStats(
+            grammarStatsFor(_commands.value, _slangEntries.value)
+        )
     }
 
     // ======================= Comandos =======================
@@ -193,6 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         _commands.value = updated
         CommandRepository.saveCommands(app, updated)
+        refreshGrammarStats()
         showMessage(if (exists) "Comando actualizado." else "Comando guardado.")
     }
 
@@ -200,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val updated = _commands.value.filterNot { it.id == id }
         _commands.value = updated
         CommandRepository.saveCommands(app, updated)
+        refreshGrammarStats()
         showMessage("Comando eliminado.")
     }
 
@@ -214,6 +232,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             current + entry
         }
         _slangEntries.value = SlangDictionaryRepository.saveEntries(app, updated)
+        refreshGrammarStats()
         showMessage(if (exists) "Entrada de jerga actualizada." else "Entrada de jerga guardada.")
     }
 
@@ -224,6 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app,
             current.filterNot { it.id == id }
         )
+        refreshGrammarStats()
         showMessage("Entrada de jerga eliminada.")
     }
 
@@ -238,7 +258,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         aliasCaptureJob = viewModelScope.launch {
             _aliasCaptureState.value = AliasCaptureState.Preparing
             var pausedService = false
-            val wasListening = VoiceStateStore.state.value.isActive
+            val wasListening = VoiceStateStore.state.value.isActive ||
+                VoiceListenerService.isSessionRunning()
 
             try {
                 if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
@@ -259,7 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (wasListening) {
                     pausedService = true
                     stopListening()
-                    val deadline = SystemClock.elapsedRealtime() + 3000L
+                    val deadline = SystemClock.elapsedRealtime() + 5000L
                     while (VoiceListenerService.isSessionRunning() &&
                         SystemClock.elapsedRealtime() < deadline
                     ) {
@@ -272,7 +293,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         return@launch
                     }
                     // Margen para que el AudioRecord del servicio termine de liberarse.
-                    delay(200)
+                    delay(150)
                 }
 
                 _aliasCaptureState.value = AliasCaptureState.Recording(0f)
@@ -298,6 +319,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } finally {
                 if (pausedService) {
+                    // Reanuda la escucha; al arrancar de nuevo lee siempre los
+                    // comandos y la jerga frescos desde SharedPreferences.
                     startListening()
                 }
             }
