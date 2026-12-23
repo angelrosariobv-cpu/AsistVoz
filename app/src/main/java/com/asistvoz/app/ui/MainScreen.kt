@@ -288,6 +288,20 @@ fun MainScreen(viewModel: MainViewModel) {
             enabled = true
         )
 
+        voice.status == ListenerStatus.PAUSED -> ListeningVisual(
+            title = "Escucha pausada",
+            subtitle = "Micrófono liberado para la llamada. Toca para reanudar.",
+            container = colors.surface,
+            content = colors.onSurface,
+            icon = Icons.Default.Mic,
+            iconTint = colors.primary,
+            iconBackground = colors.primary.copy(alpha = 0.14f),
+            showSpinner = false,
+            enabled = true,
+            badge = "Se reanuda al volver a AsistVoz",
+            borderColor = colors.primary.copy(alpha = 0.55f)
+        )
+
         voice.status == ListenerStatus.ERROR -> ListeningVisual(
             title = "Escucha detenida",
             subtitle = "Toca para reintentar",
@@ -833,6 +847,8 @@ private fun LastPhraseCard(
         hasPhrase && isUnknown -> "Vosk oyó algo que no coincide con tus frases. Prueba a decirlo más cerca del micrófono."
         status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
         status == ListenerStatus.LOADING -> "La tarjeta se actualizará en cuanto Vosk reconozca algo."
+        status == ListenerStatus.PAUSED ->
+            "Escucha pausada para la llamada. Se reanudará al volver a AsistVoz o al tocar «Reanudar escucha»."
         else -> "Activa la escucha para empezar a probar tus comandos."
     }
 

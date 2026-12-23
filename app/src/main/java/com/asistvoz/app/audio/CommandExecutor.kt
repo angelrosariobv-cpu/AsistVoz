@@ -12,6 +12,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.ContactsContract
 import android.widget.Toast
 import androidx.core.content.ContextCompat
@@ -94,6 +95,9 @@ class CommandExecutor(context: Context) {
             Manifest.permission.CALL_PHONE
         ) == PackageManager.PERMISSION_GRANTED
 
+        // Liberar el micrófono antes de abrir el marcador/llamada.
+        pauseMicrophoneForCall()
+
         return if (canCall) {
             appContext.startActivity(
                 Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -145,6 +149,10 @@ class CommandExecutor(context: Context) {
 
         // Depuración visible: confirma el DATA_ID exacto antes de abrir WhatsApp.
         showToast("WhatsApp dataId: $dataId", Toast.LENGTH_SHORT)
+
+        // CRÍTICO: pausar Vosk y liberar el AudioRecord antes de abrir WhatsApp;
+        // si el micrófono sigue retenido, HyperOS/WhatsApp no conecta la llamada VoIP.
+        pauseMicrophoneForCall()
 
         return try {
             val uri = Uri.withAppendedPath(ContactsContract.Data.CONTENT_URI, dataId)
@@ -247,6 +255,35 @@ class CommandExecutor(context: Context) {
         }
     }
 
+    /**
+     * Pide a VoiceListenerService que pause Vosk y cierre AudioRecord, espera
+     * a que el micrófono quede libre y deja un margen de 300 ms antes de que el
+     * comando abra la app de llamadas. Debe ejecutarse fuera del hilo de audio
+     * del servicio (la cola de comandos de VoiceListenerService lo garantiza).
+     */
+    private fun pauseMicrophoneForCall() {
+        VoiceListenerService.pauseForCall(appContext)
+
+        val deadline = SystemClock.elapsedRealtime() + MAX_MIC_RELEASE_WAIT_MS
+        while (!VoiceListenerService.isMicrophoneReleased() &&
+            SystemClock.elapsedRealtime() < deadline
+        ) {
+            try {
+                Thread.sleep(MIC_POLL_INTERVAL_MS)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return
+            }
+        }
+
+        // Margen de seguridad tras liberar el micrófono (AudioRecord + Vosk).
+        try {
+            Thread.sleep(MIC_RELEASE_MARGIN_MS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
     private fun normalizePhoneDigits(raw: String): String =
         raw.filter { it.isDigit() }
 
@@ -333,5 +370,8 @@ class CommandExecutor(context: Context) {
         private const val WHATSAPP_CALL_MIME =
             "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
         private const val PARTIAL_MATCH_DIGITS = 8
+        private const val MIC_RELEASE_MARGIN_MS = 300L
+        private const val MAX_MIC_RELEASE_WAIT_MS = 1500L
+        private const val MIC_POLL_INTERVAL_MS = 25L
     }
 }

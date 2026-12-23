@@ -9,6 +9,7 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 - Enfriamiento de 2 000 ms por acción para evitar ejecuciones duplicadas.
 - Acciones: encender/apagar linterna (`CameraManager.setTorchMode`), llamar a un número (`ACTION_CALL`), llamar por WhatsApp (`LLAMAR_WHATSAPP`, buscando el contacto en `ContactsContract.Data` con MIME `vnd.android.cursor.item/vnd.com.whatsapp.voip.call` y comparando los últimos 8 dígitos), abrir una app por `packageName`, reproducir un MP3/WAV local (`MediaPlayer` con permiso persistente de `OpenDocument`).
 - **Respaldo de llamada WhatsApp (`ABRIR_CHAT_WHATSAPP`):** abre `https://api.whatsapp.com/send?phone=507<últimos 8 dígitos>` con `setPackage("com.whatsapp")` para abrir el chat si la llamada VoIP directa no responde (por ejemplo en HyperOS).
+- **Cesión del micrófono antes de llamar:** al ejecutar `LLAMAR_WHATSAPP` o `LLAMAR_CONTACTO`, `CommandExecutor` pide al servicio que cierre Vosk (`Recognizer`/`Model`) y libere `AudioRecord`, espera a que el micrófono quede libre y deja un margen de 300 ms antes de abrir la app de llamadas. El servicio queda en pausa con notificación **Reanudar escucha** y también se reanuda automáticamente al volver a AsistVoz.
 - Extracción del modelo Vosk desde `assets/model-es` a `filesDir/model-es` en el primer arranque, con estado de carga en pantalla.
 - Comandos personalizados guardados con `SharedPreferences` + JSON (sin base de datos ni kapt/KSP).
 - **Diccionario global de jerga / alias fonéticos** (`SharedPreferences` + JSON):

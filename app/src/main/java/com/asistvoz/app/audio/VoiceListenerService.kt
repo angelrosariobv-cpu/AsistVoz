@@ -35,6 +35,8 @@ import org.vosk.Recognizer
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.EnumMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -55,6 +57,16 @@ class VoiceListenerService : Service() {
 
     private val stopRequested = AtomicBoolean(false)
     private val reloadRequested = AtomicBoolean(false)
+    private val resumeRequested = AtomicBoolean(false)
+
+    /**
+     * Cola de un solo hilo para ejecutar comandos fuera del hilo de audio.
+     * Así el hilo de Vosk puede cerrar el Recognizer/AudioRecord cuando un
+     * comando de llamada pide pausar el micrófono.
+     */
+    private val commandQueue: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "AsistVoz-Command").apply { isDaemon = true }
+    }
 
     @Volatile
     private var audioRecord: AudioRecord? = null
@@ -64,6 +76,10 @@ class VoiceListenerService : Service() {
 
     @Volatile
     private var sessionActive = false
+
+    /** True cuando la escucha se pausó para ceder el micrófono a una llamada. */
+    @Volatile
+    private var pausedForCall = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -76,6 +92,8 @@ class VoiceListenerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                resumeRequested.set(false)
+                pausedForCall = false
                 VoiceStateStore.markStopped()
                 stopListening()
                 return START_NOT_STICKY
@@ -84,15 +102,34 @@ class VoiceListenerService : Service() {
             ACTION_RELOAD_GRAMMAR -> {
                 if (sessionActive) {
                     reloadRequested.set(true)
-                } else {
+                } else if (!pausedForCall) {
                     stopSelf()
                 }
+                // Si está pausada, al reanudar se cargan los comandos y la jerga actuales.
+                return START_NOT_STICKY
+            }
+
+            ACTION_PAUSE_FOR_CALL -> {
+                pauseForCallInternal()
                 return START_NOT_STICKY
             }
         }
 
-        // ACTION_START (o un Intent sin acción)
-        if (sessionActive) return START_NOT_STICKY
+        // ACTION_START, ACTION_RESUME o un Intent sin acción.
+        pausedForCall = false
+
+        if (sessionActive) {
+            if (stopRequested.get()) {
+                // Había una pausa en curso: reanudar cuando el hilo actual termine de liberar el micrófono.
+                resumeRequested.set(true)
+            } else {
+                runCatching { startAsForeground() }
+                    .onFailure { Log.w(TAG, "No se pudo refrescar la notificación", it) }
+            }
+            return START_NOT_STICKY
+        }
+
+        resumeRequested.set(false)
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
@@ -132,17 +169,48 @@ class VoiceListenerService : Service() {
         return START_NOT_STICKY
     }
 
+    /**
+     * Pausa la escucha para ceder el micrófono a una llamada: marca la sesión
+     * como pausada, detiene la lectura de AudioRecord y deja que el hilo de
+     * Vosk cierre Recognizer/Model y libere el micrófono. El servicio sigue en
+     * primer plano con una notificación «Reanudar escucha».
+     */
+    private fun pauseForCallInternal() {
+        if (!sessionActive) {
+            microphoneReleasedForCall = true
+            if (pausedForCall) {
+                runCatching { startAsForeground() }
+            }
+            return
+        }
+
+        resumeRequested.set(false)
+        pausedForCall = true
+        stopRequested.set(true)
+        audioRecord?.let { record -> runCatching { record.stop() } }
+        VoiceStateStore.markPaused()
+        runCatching { startAsForeground() }
+            .onFailure { Log.w(TAG, "No se pudo mostrar la notificación de pausa", it) }
+    }
+
     override fun onDestroy() {
         stopRequested.set(true)
+        resumeRequested.set(false)
+        pausedForCall = false
         isRunning = false
         sessionActive = false
+        microphoneReleasedForCall = true
         audioRecord?.let { record -> runCatching { record.stop() } }
         audioThread?.interrupt()
         executor?.release()
         executor = null
+        commandQueue.shutdownNow()
 
         val status = VoiceStateStore.state.value.status
-        if (status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING) {
+        if (status == ListenerStatus.LOADING ||
+            status == ListenerStatus.LISTENING ||
+            status == ListenerStatus.PAUSED
+        ) {
             VoiceStateStore.markStopped()
         }
 
@@ -151,6 +219,8 @@ class VoiceListenerService : Service() {
     }
 
     private fun stopListening() {
+        pausedForCall = false
+        resumeRequested.set(false)
         stopRequested.set(true)
         audioRecord?.let { record -> runCatching { record.stop() } }
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -205,10 +275,17 @@ class VoiceListenerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        // Acción directa «Reanudar escucha» cuando está pausada por una llamada.
+        val resumeIntent = Intent(this, VoiceListenerService::class.java).setAction(ACTION_RESUME)
+        val resumePendingIntent = PendingIntent.getService(
+            this,
+            2,
+            resumeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic_notification)
-            .setContentTitle(getString(R.string.notification_title))
-            .setContentText(getString(R.string.notification_text))
             .setContentIntent(contentPendingIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -216,8 +293,29 @@ class VoiceListenerService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
-            .build()
+
+        if (pausedForCall) {
+            builder
+                .setContentTitle(getString(R.string.notification_paused_title))
+                .setContentText(getString(R.string.notification_paused_text))
+                .addAction(
+                    R.drawable.ic_mic_notification,
+                    getString(R.string.notification_resume),
+                    resumePendingIntent
+                )
+                .addAction(
+                    R.drawable.ic_stop,
+                    getString(R.string.notification_stop),
+                    stopPendingIntent
+                )
+        } else {
+            builder
+                .setContentTitle(getString(R.string.notification_title))
+                .setContentText(getString(R.string.notification_text))
+                .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
+        }
+
+        return builder.build()
     }
 
     /**
@@ -347,7 +445,19 @@ class VoiceListenerService : Service() {
             runCatching { recognizer?.close() }
             runCatching { model?.close() }
             sessionActive = false
-            if (failed) stopSelf()
+            // El micrófono y Vosk ya están liberados: avisar al ejecutor de comandos.
+            microphoneReleasedForCall = true
+            if (failed) {
+                stopSelf()
+            } else if (resumeRequested.getAndSet(false)) {
+                // Se pidió reanudar mientras la sesión anterior aún se estaba cerrando.
+                runCatching {
+                    startService(
+                        Intent(applicationContext, VoiceListenerService::class.java)
+                            .setAction(ACTION_RESUME)
+                    )
+                }.onFailure { Log.w(TAG, "No se pudo reanudar la escucha", it) }
+            }
         }
     }
 
@@ -372,8 +482,22 @@ class VoiceListenerService : Service() {
         }
         lastExecutionByAction[command.action] = now
 
-        val feedback = executor?.execute(command) ?: "El servicio se está deteniendo."
-        VoiceStateStore.setActionFeedback(feedback)
+        val commandExecutor = executor
+        if (commandExecutor == null) {
+            VoiceStateStore.setActionFeedback("El servicio se está deteniendo.")
+            return
+        }
+
+        // Ejecutar fuera del hilo de audio: si el comando es una llamada, su
+        // ejecutor pausa este servicio y espera a que el hilo de Vosk libere el
+        // micrófono; si ejecutáramos aquí, el hilo de audio nunca podría cerrar.
+        runCatching {
+            commandQueue.execute {
+                val feedback = runCatching { commandExecutor.execute(command) }
+                    .getOrElse { "No se pudo ejecutar el comando." }
+                VoiceStateStore.setActionFeedback(feedback)
+            }
+        }.onFailure { Log.w(TAG, "No se pudo encolar el comando", it) }
     }
 
     private fun parseTextField(json: String, key: String): String =
@@ -409,12 +533,41 @@ class VoiceListenerService : Service() {
         const val ACTION_START = "com.asistvoz.app.action.START_LISTENING"
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"
         const val ACTION_RELOAD_GRAMMAR = "com.asistvoz.app.action.RELOAD_GRAMMAR"
+        const val ACTION_PAUSE_FOR_CALL = "com.asistvoz.app.action.PAUSE_FOR_CALL"
+        const val ACTION_RESUME = "com.asistvoz.app.action.RESUME_LISTENING"
 
         @Volatile
         private var isRunning = false
 
+        /** False desde que se pide pausar hasta que AudioRecord/Vosk están cerrados. */
+        @Volatile
+        private var microphoneReleasedForCall = true
+
         /** True mientras el servicio está activo (cargando o escuchando). */
         fun isSessionRunning(): Boolean = isRunning
+
+        /** True cuando el micrófono y el Recognizer ya se liberaron. */
+        fun isMicrophoneReleased(): Boolean = microphoneReleasedForCall
+
+        /**
+         * Pide al servicio que pause la escucha y libere el micrófono antes de
+         * abrir una llamada. Si el servicio no está activo no hace nada.
+         */
+        fun pauseForCall(context: Context) {
+            val appContext = context.applicationContext
+            if (!isRunning) {
+                microphoneReleasedForCall = true
+                return
+            }
+            microphoneReleasedForCall = false
+            val intent = Intent(appContext, VoiceListenerService::class.java)
+                .setAction(ACTION_PAUSE_FOR_CALL)
+            runCatching { appContext.startService(intent) }
+                .onFailure {
+                    microphoneReleasedForCall = true
+                    Log.w(TAG, "No se pudo solicitar la pausa para llamada", it)
+                }
+        }
 
         /**
          * Avisa al servicio (si está activo) de que los comandos o el
