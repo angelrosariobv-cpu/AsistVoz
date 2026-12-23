@@ -54,6 +54,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -112,6 +113,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val aliasCaptureState by viewModel.aliasCaptureState.collectAsStateWithLifecycle()
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val freeMode by viewModel.freeMode.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -394,7 +396,15 @@ fun MainScreen(viewModel: MainViewModel) {
                         lastPhrase = voice.lastPhrase,
                         status = voice.status,
                         grammarStats = voice.grammarStats,
+                        freeMode = voice.freeMode,
                         onShowGrammar = { showGrammarDialog = true }
+                    )
+                }
+
+                item {
+                    FreeModeCard(
+                        enabled = freeMode,
+                        onToggle = { viewModel.setFreeMode(it) }
                     )
                 }
 
@@ -580,6 +590,15 @@ fun MainScreen(viewModel: MainViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (voice.freeMode) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Modo libre activo: Vosk escucha SIN gramática restringida; " +
+                                "esta lista está configurada pero no se aplica hasta desactivarlo.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     if (grammarPhrases.isEmpty()) {
                         Text(
@@ -871,6 +890,7 @@ private fun LastPhraseCard(
     lastPhrase: String,
     status: ListenerStatus,
     grammarStats: GrammarStats,
+    freeMode: Boolean,
     onShowGrammar: () -> Unit
 ) {
     val hasPhrase = lastPhrase.isNotBlank()
@@ -923,10 +943,20 @@ private fun LastPhraseCard(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Gramática activa: ${grammarStats.phraseCount} frases | " +
-                    "${grammarStats.aliasCount} alias",
+                text = if (freeMode) {
+                    "Modo libre activo (sin gramática) | " +
+                        "${grammarStats.phraseCount} frases configuradas | " +
+                        "${grammarStats.aliasCount} alias"
+                } else {
+                    "Gramática activa: ${grammarStats.phraseCount} frases | " +
+                        "${grammarStats.aliasCount} alias"
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                color = if (freeMode) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                }
             )
             TextButton(
                 onClick = onShowGrammar,
@@ -937,6 +967,50 @@ private fun LastPhraseCard(
                     style = MaterialTheme.typography.labelMedium
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun FreeModeCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Modo libre (sin gramática)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (enabled) {
+                        "Vosk usa Recognizer(model, 16000f) sin gramática. " +
+                            "Prueba a decir «siguiente», «atrás» o «chueco» para diagnosticar."
+                    } else {
+                        "Solo diagnóstico: Vosk usa la gramática restringida de tus comandos y jerga."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle
+            )
         }
     }
 }

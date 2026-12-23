@@ -21,6 +21,7 @@ import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
@@ -111,6 +112,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _accessibilityEnabled = MutableStateFlow(false)
     val accessibilityEnabled: StateFlow<Boolean> = _accessibilityEnabled.asStateFlow()
 
+    // ---------- Modo libre de diagnóstico ----------
+    private val _freeMode = MutableStateFlow(RecognitionModeRepository.isFreeMode(app))
+    val freeMode: StateFlow<Boolean> = _freeMode.asStateFlow()
+
     init {
         _commands.value = CommandRepository.loadCommands(app)
         refreshGrammarStats()
@@ -193,7 +198,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun refreshGrammarStats() {
         val preview = buildGrammarPreview(_commands.value, _slangEntries.value)
-        VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats)
+        VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats, _freeMode.value)
+    }
+
+    fun setFreeMode(enabled: Boolean) {
+        _freeMode.value = RecognitionModeRepository.setFreeMode(app, enabled)
+        refreshGrammarStats()
+        showMessage(
+            if (enabled) {
+                "Modo libre activado: Vosk escuchará sin gramática restringida."
+            } else {
+                "Modo libre desactivado: se usará la gramática de tus comandos."
+            }
+        )
     }
 
     // ======================= Comandos =======================

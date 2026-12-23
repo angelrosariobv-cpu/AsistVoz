@@ -23,6 +23,7 @@ import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.CommandRepository
 import com.asistvoz.app.data.GrammarRevision
 import com.asistvoz.app.data.GrammarStats
+import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
@@ -81,7 +82,6 @@ class VoiceListenerService : Service() {
     private var speechService: SpeechService? = null
     private var activeRecognizer: Recognizer? = null
     private var activeLookup: Map<String, VoiceCommand> = emptyMap()
-    private var activeSession: GrammarSnapshot? = null
     private var loadedRevision: Long = -1L
     private var sessionGeneration: Long = 0L
     private val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
@@ -91,7 +91,8 @@ class VoiceListenerService : Service() {
         val slangEntries: List<SlangEntry>,
         val lookup: Map<String, VoiceCommand>,
         val grammarJson: String,
-        val stats: GrammarStats
+        val stats: GrammarStats,
+        val freeMode: Boolean
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -177,7 +178,6 @@ class VoiceListenerService : Service() {
                     releaseCurrentSpeech()
                     loadedModel?.let { model -> runCatching { model.close() } }
                     loadedModel = null
-                    activeSession = null
                     activeLookup = emptyMap()
                     isRunning = false
                     done.countDown()
@@ -324,13 +324,21 @@ class VoiceListenerService : Service() {
         val appContext = applicationContext
         val commands = CommandRepository.loadCommands(appContext)
         val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
+        val freeMode = RecognitionModeRepository.isFreeMode(appContext)
         val lookup = buildExpandedLookup(commands, slangEntries)
         val grammarJson = buildGrammarFromLookup(lookup)
         val stats = GrammarStats(
             phraseCount = lookup.size,
             aliasCount = countSlangAliases(slangEntries)
         )
-        return GrammarSnapshot(commands, slangEntries, lookup, grammarJson, stats)
+        return GrammarSnapshot(
+            commands = commands,
+            slangEntries = slangEntries,
+            lookup = lookup,
+            grammarJson = grammarJson,
+            stats = stats,
+            freeMode = freeMode
+        )
     }
 
     private fun startSession() {
@@ -344,6 +352,7 @@ class VoiceListenerService : Service() {
             val revisionBeforeLoad = GrammarRevision.current(applicationContext)
             val snapshot = loadGrammarSnapshot()
             Log.d(LOG_TAG, "Gramática cargada: ${snapshot.grammarJson}")
+            Log.d(LOG_TAG, "Modo libre (sin gramática): ${snapshot.freeMode}")
             if (!sessionActive || stopRequested.get()) return
 
             startSpeechSession(model, snapshot)
@@ -354,7 +363,8 @@ class VoiceListenerService : Service() {
                 "Gramática inicial: ${snapshot.stats.phraseCount} frases, " +
                     "${snapshot.stats.aliasCount} alias, " +
                     "${snapshot.commands.size} comandos, " +
-                    "${snapshot.slangEntries.size} entradas de jerga"
+                    "${snapshot.slangEntries.size} entradas de jerga, " +
+                    "modoLibre=${snapshot.freeMode}"
             )
         } catch (t: Throwable) {
             failSession(t)
@@ -368,16 +378,17 @@ class VoiceListenerService : Service() {
             startSession()
             return
         }
-        val previous = activeSession
         val revisionBeforeLoad = GrammarRevision.current(applicationContext)
 
         // Vosk no actualiza la gramática de un Recognizer existente: hay que
         // detener y liberar por completo SpeechService y cerrar el Recognizer.
+        // No se conserva ninguna copia de la gramática anterior en memoria.
         releaseCurrentSpeech()
 
         try {
             val snapshot = loadGrammarSnapshot()
             Log.d(LOG_TAG, "Gramática cargada: ${snapshot.grammarJson}")
+            Log.d(LOG_TAG, "Modo libre (sin gramática): ${snapshot.freeMode}")
             if (!sessionActive || stopRequested.get()) return
 
             startSpeechSession(model, snapshot)
@@ -392,25 +403,16 @@ class VoiceListenerService : Service() {
                 "Gramática recargada: ${snapshot.stats.phraseCount} frases, " +
                     "${snapshot.stats.aliasCount} alias, " +
                     "${snapshot.commands.size} comandos, " +
-                    "${snapshot.slangEntries.size} entradas de jerga"
+                    "${snapshot.slangEntries.size} entradas de jerga, " +
+                    "modoLibre=${snapshot.freeMode}"
             )
         } catch (t: Throwable) {
+            // Si falla la creación con la gramática nueva no se restaura la
+            // gramática vieja: se informa del error para no quedar atrapado
+            // con comandos obsoletos.
             Log.e(TAG, "No se pudo recargar la gramática", t)
             loadedRevision = revisionBeforeLoad
-            VoiceStateStore.setActionFeedback(
-                "No se pudo actualizar la gramática; se intenta restaurar la anterior."
-            )
-            if (sessionActive && !stopRequested.get()) {
-                if (previous != null) {
-                    try {
-                        startSpeechSession(model, previous)
-                    } catch (fallbackError: Throwable) {
-                        failSession(fallbackError)
-                    }
-                } else {
-                    failSession(t)
-                }
-            }
+            failSession(t)
         }
     }
 
@@ -420,11 +422,15 @@ class VoiceListenerService : Service() {
      * liberado antes con [releaseCurrentSpeech].
      */
     private fun startSpeechSession(model: Model, snapshot: GrammarSnapshot) {
-        val recognizer = Recognizer(
-            model,
-            SAMPLE_RATE.toFloat(),
-            snapshot.grammarJson
-        )
+        // Se crea directamente con el resultado fresco de SharedPreferences +
+        // diccionario de jerga. En modo libre se omite el parámetro grammarJson.
+        val recognizer = if (snapshot.freeMode) {
+            Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f) en modo libre (sin gramática)")
+            Recognizer(model, SAMPLE_RATE.toFloat())
+        } else {
+            Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f, grammarJson)")
+            Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
+        }
         val speech = try {
             SpeechService(recognizer, SAMPLE_RATE.toFloat())
         } catch (t: Throwable) {
@@ -434,9 +440,12 @@ class VoiceListenerService : Service() {
         val generation = ++sessionGeneration
         activeRecognizer = recognizer
         speechService = speech
-        activeSession = snapshot
         activeLookup = snapshot.lookup
-        VoiceStateStore.setActiveGrammar(snapshot.grammarJson, snapshot.stats)
+        VoiceStateStore.setActiveGrammar(
+            snapshot.grammarJson,
+            snapshot.stats,
+            snapshot.freeMode
+        )
 
         if (!speech.startListening(SessionListener(generation))) {
             releaseCurrentSpeech()
