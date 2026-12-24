@@ -24,6 +24,7 @@ import com.asistvoz.app.data.CommandRepository
 import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
+import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.buildGrammarPreview
 import com.asistvoz.app.update.AppUpdater
@@ -118,6 +119,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _freeMode = MutableStateFlow(RecognitionModeRepository.isFreeMode(app))
     val freeMode: StateFlow<Boolean> = _freeMode.asStateFlow()
 
+    // ---------- Filtros anti-falsos positivos ----------
+    private val _ignoreMultimedia =
+        MutableStateFlow(RecognitionModeRepository.isIgnoreMultimedia(app))
+    val ignoreMultimedia: StateFlow<Boolean> = _ignoreMultimedia.asStateFlow()
+
+    private val _wakeWordEnabled =
+        MutableStateFlow(RecognitionModeRepository.isWakeWordEnabled(app))
+    val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
+
+    private val _wakeWord = MutableStateFlow(RecognitionModeRepository.wakeWord(app))
+    val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
+
     init {
         _commands.value = CommandRepository.loadCommands(app)
         refreshGrammarStats()
@@ -199,7 +212,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshGrammarStats() {
-        val preview = buildGrammarPreview(_commands.value, _slangEntries.value)
+        val wakeWord = if (_wakeWordEnabled.value) _wakeWord.value else ""
+        val preview = buildGrammarPreview(_commands.value, _slangEntries.value, wakeWord)
         VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats, _freeMode.value)
     }
 
@@ -213,6 +227,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Modo libre desactivado: se usará la gramática de tus comandos."
             }
         )
+    }
+
+    fun setIgnoreMultimedia(enabled: Boolean) {
+        _ignoreMultimedia.value = RecognitionModeRepository.setIgnoreMultimedia(app, enabled)
+        showMessage(
+            if (enabled) {
+                "Filtro activado: se ignorarán comandos mientras haya video o música sonando."
+            } else {
+                "Filtro desactivado: los comandos se ejecutarán aunque haya audio multimedia."
+            }
+        )
+    }
+
+    fun setWakeWordEnabled(enabled: Boolean) {
+        _wakeWordEnabled.value = RecognitionModeRepository.setWakeWordEnabled(app, enabled)
+        refreshGrammarStats()
+        showMessage(
+            if (enabled) {
+                "Palabra de activación activada: «${_wakeWord.value}»."
+            } else {
+                "Palabra de activación desactivada."
+            }
+        )
+    }
+
+    /** Guarda la palabra normalizada y recarga la gramática con el prefijo. */
+    fun setWakeWord(raw: String) {
+        val preview = TextNormalizer.normalizePhrase(raw)
+            .ifEmpty { RecognitionModeRepository.DEFAULT_WAKE_WORD }
+        if (preview == _wakeWord.value) return
+        _wakeWord.value = RecognitionModeRepository.setWakeWord(app, raw)
+        refreshGrammarStats()
+        if (_wakeWordEnabled.value) {
+            showMessage("Palabra de activación guardada: «${_wakeWord.value}».")
+        }
     }
 
     // ======================= Comandos =======================

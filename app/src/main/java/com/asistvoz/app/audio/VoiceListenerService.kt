@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -59,12 +60,18 @@ import java.util.concurrent.atomic.AtomicBoolean
  *   SpeechService actual (stop() + shutdown()), se cierra el Recognizer viejo y
  *   se crea una instancia nueva de Recognizer(model, 16000f, grammarJson) y de
  *   SpeechService con la gramática reconstruida.
- * - Aplica un enfriamiento de 2 s por acción para no ejecutar dos veces seguidas
- *   el mismo comando.
+ * - Aplica un enfriamiento global anti-rebote de 1.5 s y otro de 2 s por acción.
+ * - Protecciones anti-falsos positivos: interruptor persistente que ignora
+ *   comandos si hay multimedia sonando (AudioManager.isMusicActive), palabra de
+ *   activación opcional que debe iniciar la frase y anti-rebote global de 1.5 s.
+ *   Vosk 0.3.75 usa internamente AudioSource.VOICE_RECOGNITION (16 kHz mono).
  */
 class VoiceListenerService : Service() {
 
     private var commandExecutor: CommandExecutor? = null
+    private val audioManager: AudioManager? by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
 
     private val stopRequested = AtomicBoolean(false)
     private val reloadRequested = AtomicBoolean(false)
@@ -87,6 +94,7 @@ class VoiceListenerService : Service() {
     private var activeMaxCommandWords: Int = 0
     private var loadedRevision: Long = -1L
     private var sessionGeneration: Long = 0L
+    private var lastExecutionTimeMs: Long = 0L
     private val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
 
     private data class GrammarSnapshot(
@@ -96,6 +104,7 @@ class VoiceListenerService : Service() {
         val grammarJson: String,
         val stats: GrammarStats,
         val freeMode: Boolean,
+        val wakeWord: String,
         val aliasDescriptions: Map<String, String>,
         val maxCommandWords: Int
     )
@@ -186,6 +195,8 @@ class VoiceListenerService : Service() {
                     activeLookup = emptyMap()
                     activeAliasDescriptions = emptyMap()
                     activeMaxCommandWords = 0
+                    lastExecutionTimeMs = 0L
+                    lastExecutionByAction.clear()
                     isRunning = false
                     done.countDown()
                 }
@@ -332,8 +343,15 @@ class VoiceListenerService : Service() {
         val commands = CommandRepository.loadCommands(appContext)
         val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
         val freeMode = RecognitionModeRepository.isFreeMode(appContext)
+        val wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(appContext)
+        val wakeWord = if (wakeWordEnabled) {
+            RecognitionModeRepository.wakeWord(appContext)
+        } else {
+            ""
+        }
         val lookup = buildExpandedCommandMap(commands, slangEntries)
-        val grammarJson = buildGrammarFromLookup(lookup)
+        // En modo gramática con palabra de activación, se antepone a cada frase.
+        val grammarJson = buildGrammarFromLookup(lookup, wakeWord)
         val stats = GrammarStats(
             phraseCount = lookup.size,
             aliasCount = countSlangAliases(slangEntries)
@@ -345,6 +363,7 @@ class VoiceListenerService : Service() {
             grammarJson = grammarJson,
             stats = stats,
             freeMode = freeMode,
+            wakeWord = wakeWord,
             aliasDescriptions = buildAliasDescriptions(commands, slangEntries),
             maxCommandWords = lookup.keys.maxOfOrNull { phrase ->
                 phrase.split(' ').count { it.isNotEmpty() }
@@ -375,7 +394,8 @@ class VoiceListenerService : Service() {
                     "${snapshot.stats.aliasCount} alias, " +
                     "${snapshot.commands.size} comandos, " +
                     "${snapshot.slangEntries.size} entradas de jerga, " +
-                    "modoLibre=${snapshot.freeMode}"
+                    "modoLibre=${snapshot.freeMode}, " +
+                    "palabraActivacion=${snapshot.wakeWord.ifEmpty { "ninguna" }}"
             )
         } catch (t: Throwable) {
             failSession(t)
@@ -415,7 +435,8 @@ class VoiceListenerService : Service() {
                     "${snapshot.stats.aliasCount} alias, " +
                     "${snapshot.commands.size} comandos, " +
                     "${snapshot.slangEntries.size} entradas de jerga, " +
-                    "modoLibre=${snapshot.freeMode}"
+                    "modoLibre=${snapshot.freeMode}, " +
+                    "palabraActivacion=${snapshot.wakeWord.ifEmpty { "ninguna" }}"
             )
         } catch (t: Throwable) {
             // Si falla la creación con la gramática nueva no se restaura la
@@ -431,6 +452,13 @@ class VoiceListenerService : Service() {
      * Crea un Recognizer nuevo con la gramática indicada y lo conecta a un
      * SpeechService nuevo. El SpeechService/Recognizer anterior debe haberse
      * liberado antes con [releaseCurrentSpeech].
+     *
+     * La versión publicada com.alphacephei:vosk-android:0.3.75 solo expone el
+     * constructor SpeechService(Recognizer, float) y crea internamente su
+     * AudioRecord con MediaRecorder.AudioSource.VOICE_RECOGNITION (source 6),
+     * 16 kHz mono PCM 16 bits, la fuente recomendada para reconocimiento de
+     * voz y con cancelación de eco del sistema. No hay API pública para
+     * sustituirla por VOICE_COMMUNICATION en esta versión de Vosk.
      */
     private fun startSpeechSession(model: Model, snapshot: GrammarSnapshot) {
         // Se crea directamente con el resultado fresco de SharedPreferences +
@@ -443,6 +471,11 @@ class VoiceListenerService : Service() {
             Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
         }
         val speech = try {
+            Log.d(
+                LOG_TAG,
+                "SpeechService con AudioSource.VOICE_RECOGNITION interno de Vosk " +
+                    "(${SAMPLE_RATE} Hz mono PCM 16 bits)"
+            )
             SpeechService(recognizer, SAMPLE_RATE.toFloat())
         } catch (t: Throwable) {
             runCatching { recognizer.close() }
@@ -556,11 +589,19 @@ class VoiceListenerService : Service() {
 
     /**
      * Se invoca únicamente desde onResult (resultado final tras silencio).
-     * Exige coincidencia EXACTA de toda la frase normalizada contra el mapa
-     * centralizado buildExpandedCommandMap (frases originales + variantes con
-     * alias del SlangDictionary). Nunca usa búsqueda parcial/contains para
-     * comandos, ignora cualquier resultado con [unk] y descarta frases con más
-     * palabras que cualquier frase/comando conocido.
+     *
+     * Protecciones en orden:
+     * 1. Ignora [unk] y resultados vacíos.
+     * 2. Si «Exigir palabra de activación» está activo, exige que la frase
+     *    empiece exactamente por esa palabra normalizada y la quita antes de
+     *    buscar el comando. Si no empieza por ella, descarta sin ejecutar nada.
+     * 3. Ruido demasiado corto y frases con más palabras que cualquier comando.
+     * 4. Coincidencia EXACTA de toda la frase contra buildExpandedCommandMap.
+     * 5. Si «Ignorar si hay video/música sonando» está activo y
+     *    AudioManager.isMusicActive() es true, ignora comandos que no sean de
+     *    control de música/volumen/silencio y muestra «Ignorado: multimedia activa».
+     * 6. Anti-rebote global de 1.5 s desde el último comando ejecutado, más el
+     *    enfriamiento de 2 s por acción.
      */
     private fun processFinalText(rawText: String) {
         val display = displayText(rawText)
@@ -581,54 +622,117 @@ class VoiceListenerService : Service() {
 
         VoiceStateStore.setLastPhrase(display)
 
+        val appContext = applicationContext
+        val wakeWord = if (RecognitionModeRepository.isWakeWordEnabled(appContext)) {
+            TextNormalizer.normalizePhrase(RecognitionModeRepository.wakeWord(appContext))
+        } else {
+            ""
+        }
+
+        // Palabra de activación opcional: la frase debe empezar exactamente por
+        // ella como palabra completa; después se busca el resto.
+        var effectiveText = normalized
+        if (wakeWord.isNotEmpty()) {
+            val prefix = "$wakeWord "
+            if (!normalized.startsWith(prefix)) {
+                VoiceStateStore.setAliasMatch("")
+                VoiceStateStore.setNoMatchMessage(
+                    "Ignorado: falta palabra de activación «$wakeWord»"
+                )
+                Log.d(
+                    LOG_TAG,
+                    "Frase ignorada por no empezar con la palabra de activación " +
+                        "«$wakeWord»: «$normalized»"
+                )
+                return
+            }
+            effectiveText = normalized.removePrefix(prefix).trim()
+        }
+
         // Ruido demasiado corto: no ejecutar ningún comando.
-        if (normalized.length < MIN_COMMAND_LENGTH) {
+        if (effectiveText.length < MIN_COMMAND_LENGTH) {
             VoiceStateStore.setAliasMatch("")
-            VoiceStateStore.setNoMatchMessage("Sin comando para: '$normalized'")
+            VoiceStateStore.setNoMatchMessage("Sin comando para: '$effectiveText'")
             return
         }
 
-        val words = normalized.split(' ').filter { it.isNotEmpty() }
+        val words = effectiveText.split(' ').filter { it.isNotEmpty() }
         val tooManyWords = words.size > activeMaxCommandWords
 
-        // Coincidencia exacta de la frase completa. Si el usuario dijo una
-        // oración larga que solo contiene una palabra de comando, no hay clave
-        // en el mapa y se ignora por completo.
-        val command = if (tooManyWords) null else activeLookup[normalized]
+        // Coincidencia exacta de la frase completa (sin palabra de activación).
+        // Si el usuario dijo una oración larga que solo contiene una palabra de
+        // comando, no hay clave en el mapa y se ignora por completo.
+        val command = if (tooManyWords) null else activeLookup[effectiveText]
         if (command == null) {
             val reason = if (tooManyWords) {
-                "Sin comando para: '$normalized' (${words.size} palabras; máximo $activeMaxCommandWords)"
+                "Sin comando para: '$effectiveText' (${words.size} palabras; máximo $activeMaxCommandWords)"
             } else {
-                "Sin comando para: '$normalized'"
+                "Sin comando para: '$effectiveText'"
             }
             VoiceStateStore.setAliasMatch("")
             VoiceStateStore.setNoMatchMessage(reason)
             Log.d(
                 LOG_TAG,
-                "Sin comando exacto para «$normalized» " +
+                "Sin comando exacto para «$effectiveText» " +
                     "(palabras=${words.size}, max=$activeMaxCommandWords, " +
-                    "claves=${activeLookup.size})"
+                    "claves=${activeLookup.size}, wake=«$wakeWord»)"
             )
             return
         }
 
-        VoiceStateStore.setNoMatchMessage("")
+        // Anti-Reels / TikTok / YouTube: si hay audio multimedia sonando, solo
+        // se permiten los comandos de control de música, volumen y silencio.
+        val ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(appContext)
+        if (ignoreMultimedia &&
+            isMusicActive() &&
+            command.action !in MUSIC_CONTROL_ACTIONS
+        ) {
+            VoiceStateStore.setAliasMatch("")
+            VoiceStateStore.setNoMatchMessage("Ignorado: multimedia activa")
+            Log.d(
+                LOG_TAG,
+                "Comando ignorado porque hay multimedia activa: " +
+                    "${command.action} (frase=«$effectiveText»)"
+            )
+            return
+        }
+
         val now = SystemClock.elapsedRealtime()
+
+        // Anti-rebote global: 1.5 s desde el último comando ejecutado.
+        if (lastExecutionTimeMs > 0L && now - lastExecutionTimeMs < GLOBAL_COOLDOWN_MS) {
+            VoiceStateStore.setAliasMatch("")
+            VoiceStateStore.setNoMatchMessage("Ignorado: anti-rebote (1.5 s)")
+            Log.d(
+                LOG_TAG,
+                "Comando ignorado por anti-rebote global de ${GLOBAL_COOLDOWN_MS} ms " +
+                    "(último hace ${now - lastExecutionTimeMs} ms, acción=${command.action})"
+            )
+            return
+        }
+
         val lastExecution = lastExecutionByAction[command.action]
         if (lastExecution != null && now - lastExecution < COOLDOWN_MS) {
             Log.d(TAG, "Comando ignorado por enfriamiento de ${COOLDOWN_MS} ms: ${command.action}")
             return
         }
-        lastExecutionByAction[command.action] = now
 
-        val aliasDescription = activeAliasDescriptions[normalized].orEmpty()
+        lastExecutionTimeMs = now
+        lastExecutionByAction[command.action] = now
+        VoiceStateStore.setNoMatchMessage("")
+
+        val aliasDescription = activeAliasDescriptions[effectiveText].orEmpty()
         if (aliasDescription.isNotBlank()) {
-            Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$normalized»)")
+            Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$effectiveText»)")
         }
         VoiceStateStore.setAliasMatch(aliasDescription)
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
         VoiceStateStore.setActionFeedback(feedback)
     }
+
+    private fun isMusicActive(): Boolean = runCatching {
+        audioManager?.isMusicActive == true
+    }.getOrDefault(false)
 
     private fun parseTextField(json: String, key: String): String =
         runCatching { JSONObject(json).optString(key, "") }.getOrDefault("").trim()
@@ -661,7 +765,16 @@ class VoiceListenerService : Service() {
         private const val NOTIFICATION_ID = 4101
         private const val SAMPLE_RATE = 16000
         private const val COOLDOWN_MS = 2000L
+        private const val GLOBAL_COOLDOWN_MS = 1500L
         private const val MIN_COMMAND_LENGTH = 2
+        private val MUSIC_CONTROL_ACTIONS = setOf(
+            ActionType.MUSICA_PLAY_PAUSA,
+            ActionType.MUSICA_SIGUIENTE,
+            ActionType.MUSICA_ANTERIOR,
+            ActionType.SUBIR_VOLUMEN,
+            ActionType.BAJAR_VOLUMEN,
+            ActionType.MODO_SILENCIO
+        )
 
         const val ACTION_START = "com.asistvoz.app.action.START_LISTENING"
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"

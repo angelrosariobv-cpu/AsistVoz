@@ -108,11 +108,12 @@ internal fun buildAliasDescriptions(
 /** Construye el JSON exacto de gramática y su resumen desde los datos guardados. */
 internal fun buildGrammarPreview(
     commands: List<VoiceCommand>,
-    slangEntries: List<SlangEntry>
+    slangEntries: List<SlangEntry>,
+    wakeWord: String = ""
 ): GrammarPreview {
     val lookup = buildExpandedCommandMap(commands, slangEntries)
     return GrammarPreview(
-        grammarJson = buildGrammarFromLookup(lookup),
+        grammarJson = buildGrammarFromLookup(lookup, wakeWord),
         stats = GrammarStats(
             phraseCount = lookup.size,
             aliasCount = countSlangAliases(slangEntries)
@@ -225,12 +226,23 @@ private fun expandPhraseVariants(
  * Gramática JSON de Vosk: todas las frases del mapa (originales + alias) y
  * el token "[unk]" al final. Cada frase se normaliza de nuevo por seguridad
  * (minúsculas, sin tildes ni puntuación, espacios simples).
+ *
+ * Si [wakeWord] no está vacía, se antepone normalizada al inicio de cada frase
+ * expandida (por ejemplo «telefono captura», «telefono abre whatsapp»), de modo
+ * que en modo gramática Vosk solo pueda reconocer frases con la palabra de
+ * activación delante.
  */
-internal fun buildGrammarFromLookup(lookup: Map<String, VoiceCommand>): String {
+internal fun buildGrammarFromLookup(
+    lookup: Map<String, VoiceCommand>,
+    wakeWord: String = ""
+): String {
+    val prefix = TextNormalizer.normalizePhrase(wakeWord)
     val phrases = LinkedHashSet<String>()
     for (key in lookup.keys) {
         val normalized = TextNormalizer.normalizePhrase(key)
-        if (normalized.isNotEmpty()) phrases.add(normalized)
+        if (normalized.isNotEmpty()) {
+            phrases.add(if (prefix.isEmpty()) normalized else "$prefix $normalized")
+        }
     }
     phrases.add("[unk]")
     return JSONArray(phrases.toList()).toString()

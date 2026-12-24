@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,10 +86,12 @@ import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
+import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.expandedAliasPhrases
 import com.asistvoz.app.ui.theme.neonGlow
 import com.asistvoz.app.update.AppUpdater
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 
 private enum class MainSection {
@@ -120,6 +125,9 @@ fun MainScreen(viewModel: MainViewModel) {
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val freeMode by viewModel.freeMode.collectAsStateWithLifecycle()
+    val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
+    val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
+    val wakeWord by viewModel.wakeWord.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -423,6 +431,22 @@ fun MainScreen(viewModel: MainViewModel) {
                     FreeModeCard(
                         enabled = freeMode,
                         onToggle = { viewModel.setFreeMode(it) }
+                    )
+                }
+
+                item {
+                    IgnoreMultimediaCard(
+                        enabled = ignoreMultimedia,
+                        onToggle = { viewModel.setIgnoreMultimedia(it) }
+                    )
+                }
+
+                item {
+                    WakeWordCard(
+                        enabled = wakeWordEnabled,
+                        wakeWord = wakeWord,
+                        onToggle = { viewModel.setWakeWordEnabled(it) },
+                        onWakeWordChange = { viewModel.setWakeWord(it) }
                     )
                 }
 
@@ -1099,6 +1123,177 @@ private fun FreeModeCard(
             Switch(
                 checked = enabled,
                 onCheckedChange = onToggle
+            )
+        }
+    }
+}
+
+@Composable
+private fun IgnoreMultimediaCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (enabled) {
+                    Modifier.neonGlow(cornerRadius = 20.dp, glowRadius = 14.dp, alpha = 0.32f)
+                } else {
+                    Modifier
+                }
+            ),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Ignorar si hay video/música sonando",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (enabled) {
+                        "Activo y guardado: si AudioManager.isMusicActive() detecta audio " +
+                            "(Reels, TikTok, YouTube, música), no se ejecutan comandos salvo los de " +
+                            "control de música, volumen y modo silencio. Verás «Ignorado: multimedia activa»."
+                    } else {
+                        "Desactivado: los comandos se ejecutan aunque el altavoz esté reproduciendo " +
+                            "video o música. Actívalo para evitar que Reels o TikTok disparen acciones."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle
+            )
+        }
+    }
+}
+
+@Composable
+private fun WakeWordCard(
+    enabled: Boolean,
+    wakeWord: String,
+    onToggle: (Boolean) -> Unit,
+    onWakeWordChange: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    var draft by remember { mutableStateOf(wakeWord) }
+
+    // Mantiene el campo sincronizado si la palabra guardada cambia fuera.
+    LaunchedEffect(wakeWord) {
+        if (TextNormalizer.normalizePhrase(draft) != wakeWord) {
+            draft = wakeWord
+        }
+    }
+
+    // Guardado con pequeña espera para no recargar la gramática en cada tecla.
+    LaunchedEffect(draft) {
+        val normalized = TextNormalizer.normalizePhrase(draft)
+        if (normalized.isEmpty()) {
+            delay(600)
+            if (TextNormalizer.normalizePhrase(draft).isEmpty()) draft = wakeWord
+            return@LaunchedEffect
+        }
+        if (normalized != wakeWord) {
+            delay(600)
+            onWakeWordChange(draft)
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (enabled) {
+                    Modifier.neonGlow(cornerRadius = 20.dp, glowRadius = 14.dp, alpha = 0.32f)
+                } else {
+                    Modifier
+                }
+            ),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Exigir palabra de activación",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Opcional y guardada en el teléfono. Si está activa, la frase debe " +
+                            "empezar exactamente por esta palabra (ej. «telefono» o «cel»).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { checked ->
+                        if (checked) onWakeWordChange(draft)
+                        onToggle(checked)
+                    }
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Palabra de activación") },
+                placeholder = { Text("telefono") },
+                supportingText = {
+                    Text(
+                        when {
+                            enabled && TextNormalizer.normalizePhrase(draft).isEmpty() ->
+                                "Escribe una palabra válida (ej. telefono o cel)."
+                            enabled ->
+                                "Solo se ejecutarán frases que empiecen por «$wakeWord». " +
+                                    "En modo gramática Vosk también antepone «$wakeWord» a cada frase."
+                            else ->
+                                "Ejemplos: «telefono captura» o «cel captura». " +
+                                    "Se guarda en minúsculas y sin tildes."
+                        }
+                    )
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None
+                )
             )
         }
     }
