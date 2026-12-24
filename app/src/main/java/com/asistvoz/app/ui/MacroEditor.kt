@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
 import com.asistvoz.app.data.TimerValue
-import com.asistvoz.app.ui.theme.neonGlow
 
 /**
  * Editor de pasos para la acción MACRO / Secuencia. Permite añadir, eliminar,
@@ -111,9 +110,7 @@ internal fun MacroStepsEditor(
             onClick = {
                 onStepsChange(steps + MacroStep(actionType = ActionType.LINTERNA_ON.name))
             },
-            modifier = Modifier
-                .fillMaxWidth()
-                .neonGlow(cornerRadius = 14.dp, glowRadius = 12.dp, alpha = 0.35f),
+            modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
         ) {

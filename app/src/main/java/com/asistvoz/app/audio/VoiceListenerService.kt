@@ -16,6 +16,7 @@ import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -39,6 +40,8 @@ import com.asistvoz.app.data.buildAliasDescriptions
 import com.asistvoz.app.data.buildExpandedCommandMap
 import com.asistvoz.app.data.buildGrammarFromLookup
 import com.asistvoz.app.data.countSlangAliases
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -112,6 +115,10 @@ class VoiceListenerService : Service() {
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
 
+    // Throttle de actualizaciones parciales a la UI (~4 veces por segundo).
+    private var lastPartialUiMs = 0L
+    private var lastPartialUiText = ""
+
     private data class GrammarSnapshot(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
@@ -130,7 +137,12 @@ class VoiceListenerService : Service() {
         super.onCreate()
         commandExecutor = CommandExecutor(applicationContext)
         worker = Executors.newSingleThreadScheduledExecutor { runnable ->
-            Thread(runnable, "AsistVoz-Vosk").apply { isDaemon = true }
+            // Hilo de procesamiento con prioridad ligeramente menor para no
+            // competir con el scroll de otras apps ni con HyperOS.
+            Thread({
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+                runnable.run()
+            }, "AsistVoz-Vosk").apply { isDaemon = true }
         }
         createNotificationChannel()
     }
@@ -398,7 +410,7 @@ class VoiceListenerService : Service() {
      * Lee siempre los comandos y la jerga frescos desde SharedPreferences y
      * construye el mapa expandido y el JSON exacto de la gramática de Vosk.
      */
-    private fun loadGrammarSnapshot(): GrammarSnapshot {
+    private fun loadGrammarSnapshot(): GrammarSnapshot = runBlocking(Dispatchers.IO) {
         val appContext = applicationContext
         val commands = CommandRepository.loadCommands(appContext)
         val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
@@ -416,7 +428,7 @@ class VoiceListenerService : Service() {
             phraseCount = lookup.size,
             aliasCount = countSlangAliases(slangEntries)
         )
-        return GrammarSnapshot(
+        GrammarSnapshot(
             commands = commands,
             slangEntries = slangEntries,
             lookup = lookup,
@@ -424,7 +436,7 @@ class VoiceListenerService : Service() {
             stats = stats,
             freeMode = freeMode,
             wakeWord = wakeWord,
-            aliasDescriptions = buildAliasDescriptions(commands, slangEntries),
+            aliasDescriptions = buildAliasDescriptions(commands, slangEntries, lookup),
             maxCommandWords = lookup.keys.maxOfOrNull { phrase ->
                 phrase.split(' ').count { it.isNotEmpty() }
             } ?: 0
@@ -434,9 +446,9 @@ class VoiceListenerService : Service() {
     private fun startSession() {
         if (!sessionActive || stopRequested.get()) return
         try {
-            val model = loadedModel ?: Model(
-                ModelInstaller.modelDir(applicationContext).absolutePath
-            ).also { loadedModel = it }
+            val model = loadedModel ?: runBlocking(Dispatchers.IO) {
+                Model(ModelInstaller.modelDir(applicationContext).absolutePath)
+            }.also { loadedModel = it }
             if (!sessionActive || stopRequested.get()) return
 
             val revisionBeforeLoad = GrammarRevision.current(applicationContext)
@@ -521,14 +533,21 @@ class VoiceListenerService : Service() {
      * sustituirla por VOICE_COMMUNICATION en esta versión de Vosk.
      */
     private fun startSpeechSession(model: Model, snapshot: GrammarSnapshot) {
+        // Garantiza una sola instancia activa de Recognizer/SpeechService.
+        if (speechService != null || activeRecognizer != null) {
+            Log.w(TAG, "Había una sesión de voz activa; se libera antes de crear otra")
+            releaseCurrentSpeech()
+        }
         // Se crea directamente con el resultado fresco de SharedPreferences +
         // diccionario de jerga. En modo libre se omite el parámetro grammarJson.
         val recognizer = if (snapshot.freeMode) {
             Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f) en modo libre (sin gramática)")
-            Recognizer(model, SAMPLE_RATE.toFloat())
+            runBlocking(Dispatchers.IO) { Recognizer(model, SAMPLE_RATE.toFloat()) }
         } else {
             Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f, grammarJson)")
-            Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
+            runBlocking(Dispatchers.IO) {
+                Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
+            }
         }
         val speech = try {
             Log.d(
@@ -550,6 +569,8 @@ class VoiceListenerService : Service() {
         activeLookup = snapshot.lookup
         activeAliasDescriptions = snapshot.aliasDescriptions
         activeMaxCommandWords = snapshot.maxCommandWords
+        lastPartialUiMs = 0L
+        lastPartialUiText = ""
         VoiceStateStore.setActiveGrammar(
             snapshot.grammarJson,
             snapshot.stats,
@@ -768,7 +789,16 @@ class VoiceListenerService : Service() {
                 if (generation != sessionGeneration) return@postToWorker
                 val partial = parseTextField(hypothesis, "partial")
                 val display = displayText(partial)
-                if (display.isNotEmpty()) VoiceStateStore.setLastPhrase(display)
+                if (display.isEmpty()) return@postToWorker
+                // Throttle ~250 ms: evita redibujar la UI en cada parcial.
+                val now = SystemClock.elapsedRealtime()
+                if (display != lastPartialUiText &&
+                    (lastPartialUiMs == 0L || now - lastPartialUiMs >= PARTIAL_UI_INTERVAL_MS)
+                ) {
+                    lastPartialUiText = display
+                    lastPartialUiMs = now
+                    VoiceStateStore.setLastPhrase(display)
+                }
             }
         }
 
@@ -823,6 +853,8 @@ class VoiceListenerService : Service() {
      *    enfriamiento de 2 s por acción.
      */
     private fun processFinalText(rawText: String) {
+        lastPartialUiMs = 0L
+        lastPartialUiText = ""
         val display = displayText(rawText)
         if (display.isEmpty()) return
 
@@ -1032,6 +1064,7 @@ class VoiceListenerService : Service() {
         private const val GLOBAL_COOLDOWN_MS = 1500L
         private const val PUSH_TO_TALK_DURATION_MS = 5000L
         private const val PUSH_TO_TALK_VIBRATE_MS = 50L
+        private const val PARTIAL_UI_INTERVAL_MS = 250L
         private const val MIN_COMMAND_LENGTH = 2
         private val MUSIC_CONTROL_ACTIONS = setOf(
             ActionType.MUSICA_PLAY_PAUSA,

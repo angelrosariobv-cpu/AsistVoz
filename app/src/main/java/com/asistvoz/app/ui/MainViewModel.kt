@@ -20,7 +20,11 @@ import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
+import com.asistvoz.app.data.BackupData
+import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.GrammarRevision
+import com.asistvoz.app.data.ImportMode
 import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
@@ -72,6 +76,13 @@ sealed interface AliasCaptureState {
     data class Error(val message: String) : AliasCaptureState
 }
 
+/** Resumen del respaldo leído a la espera de elegir Combinar o Reemplazar. */
+data class PendingImportInfo(
+    val commandCount: Int,
+    val slangCount: Int,
+    val aliasCount: Int
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app: Application
@@ -90,7 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val commands: StateFlow<List<VoiceCommand>> = _commands.asStateFlow()
 
     // ---------- Diccionario de jerga / alias fonéticos ----------
-    private val _slangEntries = MutableStateFlow(SlangDictionaryRepository.loadEntries(app))
+    private val _slangEntries = MutableStateFlow<List<SlangEntry>>(emptyList())
     val slangEntries: StateFlow<List<SlangEntry>> = _slangEntries.asStateFlow()
 
     private val _aliasCaptureState = MutableStateFlow<AliasCaptureState>(AliasCaptureState.Idle)
@@ -105,6 +116,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+
+    // ---------- Respaldo exportar / importar ----------
+    private val _pendingImport = MutableStateFlow<PendingImportInfo?>(null)
+    val pendingImport: StateFlow<PendingImportInfo?> = _pendingImport.asStateFlow()
+    private var pendingBackup: BackupData? = null
+    private var grammarStatsJob: Job? = null
+
     private val _openInstallSettings = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val openInstallSettings: SharedFlow<Unit> = _openInstallSettings.asSharedFlow()
 
@@ -116,33 +136,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val accessibilityEnabled: StateFlow<Boolean> = _accessibilityEnabled.asStateFlow()
 
     // ---------- Modo libre de diagnóstico ----------
-    private val _freeMode = MutableStateFlow(RecognitionModeRepository.isFreeMode(app))
+    private val _freeMode = MutableStateFlow(true)
     val freeMode: StateFlow<Boolean> = _freeMode.asStateFlow()
 
     // ---------- Filtros anti-falsos positivos ----------
-    private val _ignoreMultimedia =
-        MutableStateFlow(RecognitionModeRepository.isIgnoreMultimedia(app))
+    private val _ignoreMultimedia = MutableStateFlow(true)
     val ignoreMultimedia: StateFlow<Boolean> = _ignoreMultimedia.asStateFlow()
 
-    private val _wakeWordEnabled =
-        MutableStateFlow(RecognitionModeRepository.isWakeWordEnabled(app))
+    private val _wakeWordEnabled = MutableStateFlow(false)
     val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
 
-    private val _wakeWord = MutableStateFlow(RecognitionModeRepository.wakeWord(app))
+    private val _wakeWord = MutableStateFlow(RecognitionModeRepository.DEFAULT_WAKE_WORD)
     val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
 
+    private data class BootstrapState(
+        val commands: List<VoiceCommand>,
+        val slangEntries: List<SlangEntry>,
+        val freeMode: Boolean,
+        val ignoreMultimedia: Boolean,
+        val wakeWordEnabled: Boolean,
+        val wakeWord: String
+    )
+
+    private data class ImportApplyResult(
+        val commands: List<VoiceCommand>,
+        val slangEntries: List<SlangEntry>,
+        val importedCommands: Int,
+        val importedAliases: Int
+    )
+
     init {
-        _commands.value = CommandRepository.loadCommands(app)
-        refreshGrammarStats()
         refreshBatteryOptimization()
         refreshAccessibilityStatus()
         prepareModel()
         // Comprobación silenciosa al abrir la app.
         checkForUpdates(manual = false)
+        loadBootstrapState()
+    }
+
+    /** Lee SharedPreferences en Dispatchers.IO, nunca en el hilo principal. */
+    private fun loadBootstrapState() {
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                BootstrapState(
+                    commands = CommandRepository.loadCommands(app),
+                    slangEntries = SlangDictionaryRepository.loadEntries(app),
+                    freeMode = RecognitionModeRepository.isFreeMode(app),
+                    ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
+                    wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(app),
+                    wakeWord = RecognitionModeRepository.wakeWord(app)
+                )
+            }
+            _commands.value = loaded.commands
+            _slangEntries.value = loaded.slangEntries
+            _freeMode.value = loaded.freeMode
+            _ignoreMultimedia.value = loaded.ignoreMultimedia
+            _wakeWordEnabled.value = loaded.wakeWordEnabled
+            _wakeWord.value = loaded.wakeWord
+            refreshGrammarStats()
+        }
     }
 
     fun showMessage(text: String) {
         _messages.tryEmit(text)
+    }
+
+    private fun showToast(text: String) {
+        _toasts.tryEmit(text)
     }
 
     // ======================= Modelo de voz =======================
@@ -212,44 +272,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshGrammarStats() {
+        val commands = _commands.value
+        val slangEntries = _slangEntries.value
+        val freeMode = _freeMode.value
         val wakeWord = if (_wakeWordEnabled.value) _wakeWord.value else ""
-        val preview = buildGrammarPreview(_commands.value, _slangEntries.value, wakeWord)
-        VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats, _freeMode.value)
+        // La expansión de jerga y la serialización JSON se ejecutan en IO.
+        grammarStatsJob?.cancel()
+        grammarStatsJob = viewModelScope.launch {
+            val preview = withContext(Dispatchers.IO) {
+                buildGrammarPreview(commands, slangEntries, wakeWord)
+            }
+            VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats, freeMode)
+        }
     }
 
     fun setFreeMode(enabled: Boolean) {
-        _freeMode.value = RecognitionModeRepository.setFreeMode(app, enabled)
+        _freeMode.value = enabled
         refreshGrammarStats()
-        showMessage(
-            if (enabled) {
-                "Modo libre activado: Vosk escuchará sin gramática restringida."
-            } else {
-                "Modo libre desactivado: se usará la gramática de tus comandos."
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                RecognitionModeRepository.setFreeMode(app, enabled)
             }
-        )
+            refreshGrammarStats()
+            showMessage(
+                if (enabled) {
+                    "Modo libre activado: Vosk escuchará sin gramática restringida."
+                } else {
+                    "Modo libre desactivado: se usará la gramática de tus comandos."
+                }
+            )
+        }
     }
 
     fun setIgnoreMultimedia(enabled: Boolean) {
-        _ignoreMultimedia.value = RecognitionModeRepository.setIgnoreMultimedia(app, enabled)
-        showMessage(
-            if (enabled) {
-                "Filtro activado: se ignorarán comandos mientras haya video o música sonando."
-            } else {
-                "Filtro desactivado: los comandos se ejecutarán aunque haya audio multimedia."
+        _ignoreMultimedia.value = enabled
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                RecognitionModeRepository.setIgnoreMultimedia(app, enabled)
             }
-        )
+            showMessage(
+                if (enabled) {
+                    "Filtro activado: se ignorarán comandos mientras haya video o música sonando."
+                } else {
+                    "Filtro desactivado: los comandos se ejecutarán aunque haya audio multimedia."
+                }
+            )
+        }
     }
 
     fun setWakeWordEnabled(enabled: Boolean) {
-        _wakeWordEnabled.value = RecognitionModeRepository.setWakeWordEnabled(app, enabled)
+        _wakeWordEnabled.value = enabled
         refreshGrammarStats()
-        showMessage(
-            if (enabled) {
-                "Palabra de activación activada: «${_wakeWord.value}»."
-            } else {
-                "Palabra de activación desactivada."
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                RecognitionModeRepository.setWakeWordEnabled(app, enabled)
             }
-        )
+            showMessage(
+                if (enabled) {
+                    "Palabra de activación activada: «${_wakeWord.value}»."
+                } else {
+                    "Palabra de activación desactivada."
+                }
+            )
+        }
     }
 
     /** Guarda la palabra normalizada y recarga la gramática con el prefijo. */
@@ -257,10 +342,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val preview = TextNormalizer.normalizePhrase(raw)
             .ifEmpty { RecognitionModeRepository.DEFAULT_WAKE_WORD }
         if (preview == _wakeWord.value) return
-        _wakeWord.value = RecognitionModeRepository.setWakeWord(app, raw)
+        _wakeWord.value = preview
         refreshGrammarStats()
-        if (_wakeWordEnabled.value) {
-            showMessage("Palabra de activación guardada: «${_wakeWord.value}».")
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                RecognitionModeRepository.setWakeWord(app, raw)
+            }
+            if (_wakeWord.value != saved) {
+                _wakeWord.value = saved
+                refreshGrammarStats()
+            }
+            if (_wakeWordEnabled.value) {
+                showMessage("Palabra de activación guardada: «${_wakeWord.value}».")
+            }
         }
     }
 
@@ -275,17 +369,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             current + command
         }
         _commands.value = updated
-        CommandRepository.saveCommands(app, updated)
-        refreshGrammarStats()
-        showMessage(if (exists) "Comando actualizado." else "Comando guardado.")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                CommandRepository.saveCommands(app, updated)
+            }
+            refreshGrammarStats()
+            showMessage(if (exists) "Comando actualizado." else "Comando guardado.")
+        }
     }
 
     fun deleteCommand(id: String) {
         val updated = _commands.value.filterNot { it.id == id }
         _commands.value = updated
-        CommandRepository.saveCommands(app, updated)
-        refreshGrammarStats()
-        showMessage("Comando eliminado.")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                CommandRepository.saveCommands(app, updated)
+            }
+            refreshGrammarStats()
+            showMessage("Comando eliminado.")
+        }
     }
 
     // ======================= Diccionario de jerga =======================
@@ -298,20 +400,178 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             current + entry
         }
-        _slangEntries.value = SlangDictionaryRepository.saveEntries(app, updated)
-        refreshGrammarStats()
-        showMessage(if (exists) "Entrada de jerga actualizada." else "Entrada de jerga guardada.")
+        _slangEntries.value = updated
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                SlangDictionaryRepository.saveEntries(app, updated)
+            }
+            _slangEntries.value = saved
+            refreshGrammarStats()
+            showMessage(if (exists) "Entrada de jerga actualizada." else "Entrada de jerga guardada.")
+        }
     }
 
     fun deleteSlangEntry(id: String) {
         val current = _slangEntries.value
         if (current.none { it.id == id }) return
-        _slangEntries.value = SlangDictionaryRepository.saveEntries(
-            app,
-            current.filterNot { it.id == id }
-        )
-        refreshGrammarStats()
-        showMessage("Entrada de jerga eliminada.")
+        val updated = current.filterNot { it.id == id }
+        _slangEntries.value = updated
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                SlangDictionaryRepository.saveEntries(app, updated)
+            }
+            _slangEntries.value = saved
+            refreshGrammarStats()
+            showMessage("Entrada de jerga eliminada.")
+        }
+    }
+
+    // ======================= Respaldo (Exportar / Importar) =======================
+
+    fun exportBackup(uri: Uri) {
+        val commands = _commands.value
+        val slangEntries = _slangEntries.value
+        viewModelScope.launch {
+            try {
+                val summary = withContext(Dispatchers.IO) {
+                    val json = BackupRepository.encode(commands, slangEntries)
+                    val output = app.contentResolver.openOutputStream(uri, "wt")
+                        ?: error("No se pudo abrir el archivo de destino.")
+                    output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        writer.write(json)
+                    }
+                    BackupRepository.summary(commands, slangEntries)
+                }
+                showToast(
+                    "Respaldo exportado: ${summary.commandCount} comandos y " +
+                        "${summary.aliasCount} alias."
+                )
+            } catch (e: Exception) {
+                showToast(
+                    "No se pudo exportar el respaldo: " +
+                        (e.message?.takeIf { it.isNotBlank() } ?: "error desconocido")
+                )
+            }
+        }
+    }
+
+    fun prepareImportBackup(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val data = withContext(Dispatchers.IO) {
+                    val raw = app.contentResolver.openInputStream(uri)
+                        ?.bufferedReader(Charsets.UTF_8)
+                        ?.use { it.readText() }
+                        ?: error("No se pudo abrir el archivo seleccionado.")
+                    BackupRepository.decode(raw)
+                }
+                pendingBackup = data
+                _pendingImport.value = PendingImportInfo(
+                    commandCount = data.commands.size,
+                    slangCount = data.slangEntries.size,
+                    aliasCount = data.slangEntries.sumOf { it.aliases.size }
+                )
+            } catch (e: Exception) {
+                pendingBackup = null
+                _pendingImport.value = null
+                showToast(
+                    "No se pudo leer el respaldo: " +
+                        (e.message?.takeIf { it.isNotBlank() } ?: "archivo no válido")
+                )
+            }
+        }
+    }
+
+    fun cancelImport() {
+        pendingBackup = null
+        _pendingImport.value = null
+    }
+
+    /**
+     * Aplica el respaldo pendiente: MERGE agrega solo comandos/jerga que no
+     * existan; REPLACE sustituye todo. Guarda en SharedPreferences en IO y
+     * envía ACTION_RELOAD_GRAMMAR una sola vez al servicio.
+     */
+    fun applyImport(mode: ImportMode) {
+        val backup = pendingBackup ?: return
+        pendingBackup = null
+        _pendingImport.value = null
+        val currentCommands = _commands.value
+        val currentSlang = _slangEntries.value
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val mergedCommands: List<VoiceCommand>
+                    val addedCommands: List<VoiceCommand>
+                    when (mode) {
+                        ImportMode.MERGE -> {
+                            val existingIds = currentCommands.map { it.id }.toSet()
+                            val existingPhraseSets = currentCommands
+                                .map { it.phrases.toSet() }
+                                .toSet()
+                            addedCommands = backup.commands.filter { command ->
+                                command.id !in existingIds &&
+                                    command.phrases.toSet() !in existingPhraseSets
+                            }
+                            mergedCommands = currentCommands + addedCommands
+                        }
+
+                        ImportMode.REPLACE -> {
+                            addedCommands = backup.commands
+                            mergedCommands = backup.commands
+                        }
+                    }
+
+                    val mergedSlangInput: List<SlangEntry>
+                    val addedSlang: List<SlangEntry>
+                    when (mode) {
+                        ImportMode.MERGE -> {
+                            val existingIds = currentSlang.map { it.id }.toSet()
+                            val existingWords = currentSlang.map { it.word }.toSet()
+                            addedSlang = backup.slangEntries.filter { entry ->
+                                entry.id !in existingIds && entry.word !in existingWords
+                            }
+                            mergedSlangInput = currentSlang + addedSlang
+                        }
+
+                        ImportMode.REPLACE -> {
+                            addedSlang = backup.slangEntries
+                            mergedSlangInput = backup.slangEntries
+                        }
+                    }
+
+                    // Ambas escrituras sin notificar por separado: una sola
+                    // recarga de gramática al final.
+                    CommandRepository.saveCommands(app, mergedCommands, notifyService = false)
+                    val normalizedSlang = SlangDictionaryRepository.saveEntries(
+                        app,
+                        mergedSlangInput,
+                        notifyService = false
+                    )
+                    GrammarRevision.bump(app)
+                    VoiceListenerService.notifyGrammarChanged(app)
+                    ImportApplyResult(
+                        commands = mergedCommands,
+                        slangEntries = normalizedSlang,
+                        importedCommands = addedCommands.size,
+                        importedAliases = addedSlang.sumOf { it.aliases.size }
+                    )
+                }
+                _commands.value = result.commands
+                _slangEntries.value = result.slangEntries
+                refreshGrammarStats()
+                val modeLabel = if (mode == ImportMode.MERGE) "Combinar" else "Reemplazar"
+                showToast(
+                    "Respaldo importado ($modeLabel): ${result.importedCommands} comandos y " +
+                        "${result.importedAliases} alias."
+                )
+            } catch (e: Exception) {
+                showToast(
+                    "No se pudo guardar el respaldo importado: " +
+                        (e.message?.takeIf { it.isNotBlank() } ?: "error desconocido")
+                )
+            }
+        }
     }
 
     /**

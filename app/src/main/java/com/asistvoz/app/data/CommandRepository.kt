@@ -29,7 +29,11 @@ object CommandRepository {
         parseCommands(prefs.getString(KEY_COMMANDS, null))
     }
 
-    fun saveCommands(context: Context, commands: List<VoiceCommand>) {
+    fun saveCommands(
+        context: Context,
+        commands: List<VoiceCommand>,
+        notifyService: Boolean = true
+    ) {
         val appContext = context.applicationContext
         synchronized(lock) {
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -40,9 +44,11 @@ object CommandRepository {
                 .putBoolean(KEY_INITIALIZED, true)
                 .commit()
         }
-        GrammarRevision.bump(appContext)
-        // Recarga la gramática en caliente si el servicio está escuchando.
-        com.asistvoz.app.audio.VoiceListenerService.notifyGrammarChanged(appContext)
+        if (notifyService) {
+            GrammarRevision.bump(appContext)
+            // Recarga la gramática en caliente si el servicio está escuchando.
+            com.asistvoz.app.audio.VoiceListenerService.notifyGrammarChanged(appContext)
+        }
     }
 
     /**

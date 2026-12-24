@@ -17,9 +17,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.asistvoz.app.data.TimerValue
-import com.asistvoz.app.ui.theme.neonGlow
 
-/** Chip rápido con estética negro + verde neón y glow cuando está activo. */
+/** Chip rápido con estética negro + verde neón (sin glow para aliviar la UI). */
 @Composable
 internal fun NeonChip(
     text: String,
@@ -29,17 +28,8 @@ internal fun NeonChip(
 ) {
     val shape = RoundedCornerShape(50)
     val colors = MaterialTheme.colorScheme
-    val baseModifier = if (selected) {
-        modifier.neonGlow(
-            cornerRadius = 50.dp,
-            glowRadius = 10.dp,
-            alpha = 0.45f
-        )
-    } else {
-        modifier
-    }
     Surface(
-        modifier = baseModifier
+        modifier = modifier
             .clip(shape)
             .clickable(onClick = onClick),
         shape = shape,

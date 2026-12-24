@@ -75,11 +75,12 @@ internal fun expandedAliasPhrases(
  */
 internal fun buildAliasDescriptions(
     commands: List<VoiceCommand>,
-    slangEntries: List<SlangEntry>
+    slangEntries: List<SlangEntry>,
+    existingLookup: Map<String, VoiceCommand>? = null
 ): Map<String, String> {
     val slangByWord = buildSlangAliasIndex(slangEntries)
     if (slangByWord.isEmpty()) return emptyMap()
-    val lookup = buildExpandedCommandMap(commands, slangEntries)
+    val lookup = existingLookup ?: buildExpandedCommandMap(commands, slangEntries)
     val descriptions = LinkedHashMap<String, String>()
 
     for (command in commands) {

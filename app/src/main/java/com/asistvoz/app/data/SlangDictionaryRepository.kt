@@ -27,7 +27,11 @@ object SlangDictionaryRepository {
      * Normaliza, guarda y notifica al servicio. Devuelve la lista tal como
      * quedó persistida.
      */
-    fun saveEntries(context: Context, entries: List<SlangEntry>): List<SlangEntry> {
+    fun saveEntries(
+        context: Context,
+        entries: List<SlangEntry>,
+        notifyService: Boolean = true
+    ): List<SlangEntry> {
         val appContext = context.applicationContext
         val normalized = entries
             .map { it.normalized() }
@@ -44,10 +48,11 @@ object SlangDictionaryRepository {
                 .putString(KEY_ENTRIES, array.toString())
                 .commit()
         }
-        GrammarRevision.bump(appContext)
-
-        // Recarga la gramática de Vosk si el servicio está escuchando.
-        VoiceListenerService.notifyGrammarChanged(appContext)
+        if (notifyService) {
+            GrammarRevision.bump(appContext)
+            // Recarga la gramática de Vosk si el servicio está escuchando.
+            VoiceListenerService.notifyGrammarChanged(appContext)
+        }
         return normalized
     }
 

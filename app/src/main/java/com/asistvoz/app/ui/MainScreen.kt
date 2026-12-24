@@ -3,6 +3,7 @@ package com.asistvoz.app.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Warning
@@ -47,6 +49,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,7 +73,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +87,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.GrammarStats
+import com.asistvoz.app.data.ImportMode
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
@@ -128,6 +133,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
     val wakeWord by viewModel.wakeWord.collectAsStateWithLifecycle()
+    val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -170,10 +176,29 @@ fun MainScreen(viewModel: MainViewModel) {
         viewModel.onInstallPermissionResult()
     }
 
+    // Storage Access Framework: sin permisos invasivos de almacenamiento.
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.prepareImportBackup(uri)
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { message ->
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message, withDismissAction = true)
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.toasts.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -364,7 +389,15 @@ fun MainScreen(viewModel: MainViewModel) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Header(versionName = BuildConfig.VERSION_NAME)
+                Header(
+                    versionName = BuildConfig.VERSION_NAME,
+                    onExportBackup = {
+                        exportBackupLauncher.launch(BackupRepository.DEFAULT_FILE_NAME)
+                    },
+                    onImportBackup = {
+                        importBackupLauncher.launch(arrayOf("application/json"))
+                    }
+                )
             }
 
             item {
@@ -669,6 +702,42 @@ fun MainScreen(viewModel: MainViewModel) {
         )
     }
 
+    pendingImport?.let { info ->
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelImport() },
+            title = { Text("Importar respaldo") },
+            text = {
+                Text(
+                    "El archivo contiene ${info.commandCount} comando(s) y " +
+                        "${info.slangCount} entrada(s) de jerga (${info.aliasCount} alias).\n\n" +
+                        "¿Quieres combinar (agregar solo lo que no exista) o reemplazar todo lo actual?"
+                )
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { viewModel.applyImport(ImportMode.MERGE) }
+                    ) {
+                        Text("Combinar")
+                    }
+                    TextButton(
+                        onClick = { viewModel.applyImport(ImportMode.REPLACE) },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text("Reemplazar todo")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.cancelImport() }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
     if (updateState.info != null) {
         UpdateDialog(
             state = updateState,
@@ -686,7 +755,12 @@ fun MainScreen(viewModel: MainViewModel) {
 }
 
 @Composable
-private fun Header(versionName: String) {
+private fun Header(
+    versionName: String,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit
+) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
@@ -705,11 +779,6 @@ private fun Header(versionName: String) {
         }
         Spacer(Modifier.width(10.dp))
         Surface(
-            modifier = Modifier.neonGlow(
-                cornerRadius = 50.dp,
-                glowRadius = 16.dp,
-                alpha = 0.55f
-            ),
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
@@ -721,6 +790,35 @@ private fun Header(versionName: String) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
+        Spacer(Modifier.width(2.dp))
+        Box {
+            IconButton(onClick = { menuExpanded = true }) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Respaldo de comandos y jerga",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Exportar respaldo") },
+                    onClick = {
+                        menuExpanded = false
+                        onExportBackup()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Importar respaldo") },
+                    onClick = {
+                        menuExpanded = false
+                        onImportBackup()
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -730,7 +828,6 @@ private fun ListeningControlCard(
     onClick: () -> Unit
 ) {
     val shape = RoundedCornerShape(28.dp)
-    val primary = MaterialTheme.colorScheme.primary
     var cardModifier = Modifier
         .fillMaxWidth()
     if (visual.neon) {
@@ -739,12 +836,6 @@ private fun ListeningControlCard(
                 cornerRadius = 28.dp,
                 glowRadius = 24.dp,
                 alpha = 0.6f
-            )
-            .shadow(
-                elevation = 18.dp,
-                shape = shape,
-                ambientColor = primary.copy(alpha = 0.75f),
-                spotColor = primary.copy(alpha = 0.75f)
             )
     }
     cardModifier = cardModifier
@@ -1136,15 +1227,7 @@ private fun IgnoreMultimediaCard(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (enabled) {
-                    Modifier.neonGlow(cornerRadius = 20.dp, glowRadius = 14.dp, alpha = 0.32f)
-                } else {
-                    Modifier
-                }
-            ),
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = colors.surface,
         contentColor = colors.onSurface,
@@ -1221,15 +1304,7 @@ private fun WakeWordCard(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(
-                if (enabled) {
-                    Modifier.neonGlow(cornerRadius = 20.dp, glowRadius = 14.dp, alpha = 0.32f)
-                } else {
-                    Modifier
-                }
-            ),
+        modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = colors.surface,
         contentColor = colors.onSurface,
@@ -1698,15 +1773,7 @@ private fun SectionTab(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val tabModifier = if (selected) {
-        modifier.neonGlow(
-            cornerRadius = 14.dp,
-            glowRadius = 18.dp,
-            alpha = 0.6f
-        )
-    } else {
-        modifier
-    }
+    val tabModifier = modifier
     Surface(
         modifier = tabModifier
             .clip(shape)
