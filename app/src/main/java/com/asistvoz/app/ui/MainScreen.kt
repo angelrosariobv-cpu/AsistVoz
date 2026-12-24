@@ -1109,11 +1109,11 @@ private fun FreeModeCard(
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (enabled) {
-                        "Activo y guardado: Vosk usa Recognizer(model, 16000f) sin gramática para " +
-                            "escuchar libremente sin forzar las palabras hacia tus comandos."
+                        "Activo por defecto y guardado: Vosk usa Recognizer(model, 16000f) sin gramática " +
+                            "para escuchar libremente sin forzar las palabras hacia tus comandos."
                     } else {
-                        "Si lo activas, Vosk escucha sin gramática restringida y no fuerza tus frases. " +
-                            "La preferencia se guarda en el teléfono."
+                        "Desactivado: Vosk usa la gramática restringida de tus comandos. " +
+                            "Actívalo para escuchar sin gramática; la preferencia se guarda en el teléfono."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

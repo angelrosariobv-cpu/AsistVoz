@@ -11,9 +11,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -97,6 +103,15 @@ class VoiceListenerService : Service() {
     private var lastExecutionTimeMs: Long = 0L
     private val lastExecutionByAction = EnumMap<ActionType, Long>(ActionType::class.java)
 
+    // Modo prioridad (Escuchar ahora / Tile): 5 s ignorando filtros.
+    private var priorityActive = false
+    private var priorityUntilMs = 0L
+    private var priorityGeneration = 0L
+
+    // Efectos de audio por hardware sobre la sesión del AudioRecord de Vosk.
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
+
     private data class GrammarSnapshot(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
@@ -136,18 +151,39 @@ class VoiceListenerService : Service() {
                 }
                 return START_NOT_STICKY
             }
+
+            ACTION_PUSH_TO_TALK -> {
+                if (sessionActive) {
+                    // Limpia el búfer recreando la sesión en caliente y entra
+                    // en modo prioridad 5 s.
+                    worker.execute { beginPushToTalk(restartSession = true) }
+                } else {
+                    // Si estaba apagado, arranca el servicio y entra directo en
+                    // modo prioridad con un búfer nuevo.
+                    startListeningCore(pushToTalkPending = true)
+                }
+                return START_NOT_STICKY
+            }
         }
 
         // ACTION_START (o un Intent sin acción)
         if (sessionActive) return START_NOT_STICKY
+        startListeningCore(pushToTalkPending = false)
+        return START_NOT_STICKY
+    }
 
+    /**
+     * Valida permisos/modelo, pasa a primer plano e inicia la sesión de Vosk.
+     * Devuelve false si no se pudo arrancar.
+     */
+    private fun startListeningCore(pushToTalkPending: Boolean): Boolean {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             VoiceStateStore.markError("Falta el permiso de micrófono. Actívalo para poder escuchar comandos.")
             isRunning = false
             stopSelf()
-            return START_NOT_STICKY
+            return false
         }
 
         if (!ModelInstaller.isModelReady(this)) {
@@ -156,7 +192,7 @@ class VoiceListenerService : Service() {
             )
             isRunning = false
             stopSelf()
-            return START_NOT_STICKY
+            return false
         }
 
         VoiceStateStore.markLoading()
@@ -167,7 +203,7 @@ class VoiceListenerService : Service() {
             VoiceStateStore.markError("No se pudo iniciar la escucha en segundo plano.")
             isRunning = false
             stopSelf()
-            return START_NOT_STICKY
+            return false
         }
 
         isRunning = true
@@ -176,8 +212,13 @@ class VoiceListenerService : Service() {
         reloadRequested.set(false)
         reloadScheduled.set(false)
         startRevisionWatcher()
-        worker.execute { startSession() }
-        return START_NOT_STICKY
+        worker.execute {
+            startSession()
+            if (pushToTalkPending && sessionActive && !stopRequested.get()) {
+                beginPushToTalk(restartSession = false)
+            }
+        }
+        return true
     }
 
     override fun onDestroy() {
@@ -197,6 +238,10 @@ class VoiceListenerService : Service() {
                     activeMaxCommandWords = 0
                     lastExecutionTimeMs = 0L
                     lastExecutionByAction.clear()
+                    priorityActive = false
+                    priorityUntilMs = 0L
+                    priorityGeneration += 1
+                    releaseAudioEffects()
                     isRunning = false
                     done.countDown()
                 }
@@ -267,6 +312,16 @@ class VoiceListenerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // Acción directa «Escuchar ahora»: limpia el búfer y activa 5 s de prioridad.
+        val pushToTalkIntent = Intent(this, VoiceListenerService::class.java)
+            .setAction(ACTION_PUSH_TO_TALK)
+        val pushToTalkPendingIntent = PendingIntent.getService(
+            this,
+            2,
+            pushToTalkIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         // Acción directa «Detener» en la notificación (sin trampolín).
         val stopIntent = Intent(this, VoiceListenerService::class.java).setAction(ACTION_STOP)
         val stopPendingIntent = PendingIntent.getService(
@@ -287,6 +342,11 @@ class VoiceListenerService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .addAction(
+                R.drawable.ic_mic_notification,
+                getString(R.string.notification_listen_now),
+                pushToTalkPendingIntent
+            )
             .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
             .build()
     }
@@ -481,6 +541,9 @@ class VoiceListenerService : Service() {
             runCatching { recognizer.close() }
             throw t
         }
+        // Activa reducción de ruido y cancelación de eco por hardware si la
+        // sesión del AudioRecord interno de Vosk lo permite.
+        enableAudioEffects(speech)
         val generation = ++sessionGeneration
         activeRecognizer = recognizer
         speechService = speech
@@ -500,10 +563,70 @@ class VoiceListenerService : Service() {
     }
 
     /**
+     * Obtiene el audioSessionId del AudioRecord que SpeechService de Vosk crea
+     * internamente y activa NoiseSuppressor / AcousticEchoCanceler si el
+     * hardware los soporta.
+     */
+    private fun enableAudioEffects(speech: SpeechService) {
+        releaseAudioEffects()
+        val sessionId = runCatching {
+            val field = SpeechService::class.java.getDeclaredField("recorder")
+            field.isAccessible = true
+            val recorder = field.get(speech) as? AudioRecord
+            recorder?.audioSessionId ?: AudioRecord.ERROR
+        }.getOrDefault(AudioRecord.ERROR)
+        if (sessionId == AudioRecord.ERROR ||
+            sessionId == AudioRecord.ERROR_BAD_VALUE ||
+            sessionId <= 0
+        ) {
+            Log.d(LOG_TAG, "No se pudo obtener audioSessionId; efectos de hardware no aplicados")
+            return
+        }
+
+        if (NoiseSuppressor.isAvailable()) {
+            val suppressor = runCatching { NoiseSuppressor.create(sessionId) }.getOrNull()
+            if (suppressor != null) {
+                runCatching { suppressor.enabled = true }
+                noiseSuppressor = suppressor
+                Log.d(LOG_TAG, "NoiseSuppressor activado (audioSessionId=$sessionId)")
+            }
+        } else {
+            Log.d(LOG_TAG, "NoiseSuppressor no disponible en este dispositivo")
+        }
+
+        if (AcousticEchoCanceler.isAvailable()) {
+            val canceller = runCatching { AcousticEchoCanceler.create(sessionId) }.getOrNull()
+            if (canceller != null) {
+                runCatching { canceller.enabled = true }
+                echoCanceler = canceller
+                Log.d(LOG_TAG, "AcousticEchoCanceler activado (audioSessionId=$sessionId)")
+            }
+        } else {
+            Log.d(LOG_TAG, "AcousticEchoCanceler no disponible en este dispositivo")
+        }
+    }
+
+    private fun releaseAudioEffects() {
+        val suppressor = noiseSuppressor
+        noiseSuppressor = null
+        if (suppressor != null) {
+            runCatching { suppressor.enabled = false }
+            runCatching { suppressor.release() }
+        }
+        val canceller = echoCanceler
+        echoCanceler = null
+        if (canceller != null) {
+            runCatching { canceller.enabled = false }
+            runCatching { canceller.release() }
+        }
+    }
+
+    /**
      * Detiene y libera el SpeechService actual y cierra su Recognizer.
      * Incrementa la generación para ignorar callbacks tardíos del anterior.
      */
     private fun releaseCurrentSpeech() {
+        releaseAudioEffects()
         sessionGeneration += 1
         val speech = speechService
         speechService = null
@@ -516,6 +639,100 @@ class VoiceListenerService : Service() {
         if (recognizer != null) {
             runCatching { recognizer.close() }
         }
+    }
+
+    // ------------------------------------------------------- Modo rápido (push-to-talk)
+
+    /**
+     * Limpia el búfer actual (recreando SpeechService en caliente si la sesión
+     * ya estaba activa) y activa 5 segundos de modo prioridad: ignora los
+     * filtros de multimedia y palabra de activación, vibra al iniciar y al
+     * terminar y vuelve solo a la escucha continua normal.
+     */
+    private fun beginPushToTalk(restartSession: Boolean) {
+        if (!sessionActive || stopRequested.get()) return
+        // Vibración corta inmediata al pulsar Tile / Escuchar ahora.
+        vibrateShort()
+
+        if (restartSession) {
+            val model = loadedModel
+            if (model == null) {
+                startSession()
+                if (!sessionActive) return
+            } else {
+                val revisionBeforeLoad = GrammarRevision.current(applicationContext)
+                // Descarta por completo el búfer anterior: se para y libera el
+                // SpeechService/Recognizer viejo y se crea una sesión nueva.
+                releaseCurrentSpeech()
+                try {
+                    val snapshot = loadGrammarSnapshot()
+                    if (!sessionActive || stopRequested.get()) return
+                    startSpeechSession(model, snapshot)
+                    loadedRevision = revisionBeforeLoad
+                    Log.d(LOG_TAG, "Búfer limpiado: SpeechService recreado en caliente para modo rápido")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "No se pudo recrear SpeechService para modo rápido", t)
+                    failSession(t)
+                    return
+                }
+            }
+        }
+
+        val token = ++priorityGeneration
+        priorityActive = true
+        priorityUntilMs = SystemClock.elapsedRealtime() + PUSH_TO_TALK_DURATION_MS
+        VoiceStateStore.setAliasMatch("")
+        VoiceStateStore.setNoMatchMessage("")
+        VoiceStateStore.setActionFeedback("Escuchando ahora: di tu comando directo (5 s)…")
+        runCatching {
+            worker.schedule({
+                if (sessionActive && priorityActive && priorityGeneration == token) {
+                    endPushToTalk(executed = false)
+                }
+            }, PUSH_TO_TALK_DURATION_MS, TimeUnit.MILLISECONDS)
+        }
+        Log.d(
+            LOG_TAG,
+            "Modo prioridad activo ${PUSH_TO_TALK_DURATION_MS} ms " +
+                "(token=$token, reinicio=$restartSession)"
+        )
+    }
+
+    private fun endPushToTalk(executed: Boolean) {
+        if (!priorityActive) return
+        priorityActive = false
+        priorityUntilMs = 0L
+        priorityGeneration += 1
+        vibrateShort()
+        Log.d(
+            LOG_TAG,
+            "Modo prioridad finalizado (comandoEjecutado=$executed); filtros normales activos"
+        )
+        if (!executed) {
+            VoiceStateStore.setActionFeedback(
+                "Escucha rápida finalizada. Escucha continua normal reanudada."
+            )
+        }
+    }
+
+    private fun vibrateShort() {
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val manager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                manager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(
+                        PUSH_TO_TALK_VIBRATE_MS,
+                        VibrationEffect.DEFAULT_AMPLITUDE
+                    )
+                )
+            }
+        }.onFailure { Log.w(LOG_TAG, "No se pudo vibrar", it) }
     }
 
     private fun failSession(t: Throwable) {
@@ -592,15 +809,17 @@ class VoiceListenerService : Service() {
      *
      * Protecciones en orden:
      * 1. Ignora [unk] y resultados vacíos.
-     * 2. Si «Exigir palabra de activación» está activo, exige que la frase
-     *    empiece exactamente por esa palabra normalizada y la quita antes de
-     *    buscar el comando. Si no empieza por ella, descarta sin ejecutar nada.
-     * 3. Ruido demasiado corto y frases con más palabras que cualquier comando.
-     * 4. Coincidencia EXACTA de toda la frase contra buildExpandedCommandMap.
-     * 5. Si «Ignorar si hay video/música sonando» está activo y
-     *    AudioManager.isMusicActive() es true, ignora comandos que no sean de
-     *    control de música/volumen/silencio y muestra «Ignorado: multimedia activa».
-     * 6. Anti-rebote global de 1.5 s desde el último comando ejecutado, más el
+     * 2. Modo prioridad (Escuchar ahora / Tile, 5 s): ignora multimedia y
+     *    palabra de activación y busca coincidencia exacta directa.
+     * 3. Si «Exigir palabra de activación» está activo, busca la palabra como
+     *    palabra completa en cualquier parte de la frase y toma solo el texto
+     *    posterior a su última aparición (ej. «bla telefono captura» -> «captura»).
+     * 4. Ruido demasiado corto y frases con más palabras que cualquier comando.
+     * 5. Coincidencia EXACTA contra buildExpandedCommandMap.
+     * 6. Si «Ignorar si hay video/música sonando» está activo (y no es modo
+     *    prioridad) y AudioManager.isMusicActive() es true, ignora comandos que
+     *    no sean de control de música/volumen/silencio con «Ignorado: multimedia activa».
+     * 7. Anti-rebote global de 1.5 s desde el último comando ejecutado, más el
      *    enfriamiento de 2 s por acción.
      */
     private fun processFinalText(rawText: String) {
@@ -623,30 +842,39 @@ class VoiceListenerService : Service() {
         VoiceStateStore.setLastPhrase(display)
 
         val appContext = applicationContext
-        val wakeWord = if (RecognitionModeRepository.isWakeWordEnabled(appContext)) {
-            TextNormalizer.normalizePhrase(RecognitionModeRepository.wakeWord(appContext))
-        } else {
-            ""
+        val now = SystemClock.elapsedRealtime()
+        if (priorityActive && now > priorityUntilMs) {
+            // El timeout programado puede retrasarse; cerramos el modo rápido aquí.
+            endPushToTalk(executed = false)
         }
+        val inPriority = priorityActive && now <= priorityUntilMs
 
-        // Palabra de activación opcional: la frase debe empezar exactamente por
-        // ella como palabra completa; después se busca el resto.
         var effectiveText = normalized
-        if (wakeWord.isNotEmpty()) {
-            val prefix = "$wakeWord "
-            if (!normalized.startsWith(prefix)) {
-                VoiceStateStore.setAliasMatch("")
-                VoiceStateStore.setNoMatchMessage(
-                    "Ignorado: falta palabra de activación «$wakeWord»"
-                )
-                Log.d(
-                    LOG_TAG,
-                    "Frase ignorada por no empezar con la palabra de activación " +
-                        "«$wakeWord»: «$normalized»"
-                )
-                return
+        var wakeWord = ""
+        if (!inPriority) {
+            wakeWord = if (RecognitionModeRepository.isWakeWordEnabled(appContext)) {
+                TextNormalizer.normalizePhrase(RecognitionModeRepository.wakeWord(appContext))
+            } else {
+                ""
             }
-            effectiveText = normalized.removePrefix(prefix).trim()
+            if (wakeWord.isNotEmpty()) {
+                // Búsqueda como palabra completa en cualquier parte de la frase;
+                // se usa el texto posterior a la ÚLTIMA aparición.
+                val afterWake = textAfterLastWakeWord(normalized, wakeWord)
+                if (afterWake == null) {
+                    VoiceStateStore.setAliasMatch("")
+                    VoiceStateStore.setNoMatchMessage(
+                        "Ignorado: falta palabra de activación «$wakeWord»"
+                    )
+                    Log.d(
+                        LOG_TAG,
+                        "Frase ignorada porque no contiene la palabra de activación " +
+                            "«$wakeWord» como palabra completa: «$normalized»"
+                    )
+                    return
+                }
+                effectiveText = afterWake
+            }
         }
 
         // Ruido demasiado corto: no ejecutar ningún comando.
@@ -675,15 +903,17 @@ class VoiceListenerService : Service() {
                 LOG_TAG,
                 "Sin comando exacto para «$effectiveText» " +
                     "(palabras=${words.size}, max=$activeMaxCommandWords, " +
-                    "claves=${activeLookup.size}, wake=«$wakeWord»)"
+                    "claves=${activeLookup.size}, modoRapido=$inPriority, wake=«$wakeWord»)"
             )
             return
         }
 
         // Anti-Reels / TikTok / YouTube: si hay audio multimedia sonando, solo
         // se permiten los comandos de control de música, volumen y silencio.
+        // En modo prioridad (Escuchar ahora) este filtro se ignora.
         val ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(appContext)
-        if (ignoreMultimedia &&
+        if (!inPriority &&
+            ignoreMultimedia &&
             isMusicActive() &&
             command.action !in MUSIC_CONTROL_ACTIONS
         ) {
@@ -696,8 +926,6 @@ class VoiceListenerService : Service() {
             )
             return
         }
-
-        val now = SystemClock.elapsedRealtime()
 
         // Anti-rebote global: 1.5 s desde el último comando ejecutado.
         if (lastExecutionTimeMs > 0L && now - lastExecutionTimeMs < GLOBAL_COOLDOWN_MS) {
@@ -721,6 +949,12 @@ class VoiceListenerService : Service() {
         lastExecutionByAction[command.action] = now
         VoiceStateStore.setNoMatchMessage("")
 
+        // Si el comando llegó en modo rápido, vibra, desactiva la prioridad y
+        // reanuda la escucha continua con todos los filtros normales.
+        if (inPriority) {
+            endPushToTalk(executed = true)
+        }
+
         val aliasDescription = activeAliasDescriptions[effectiveText].orEmpty()
         if (aliasDescription.isNotBlank()) {
             Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$effectiveText»)")
@@ -728,6 +962,36 @@ class VoiceListenerService : Service() {
         VoiceStateStore.setAliasMatch(aliasDescription)
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
         VoiceStateStore.setActionFeedback(feedback)
+    }
+
+    /**
+     * Busca [wakeWord] como palabra(s) completa(s) en [normalized] y devuelve
+     * el texto posterior a su ÚLTIMA aparición. Devuelve null si no aparece.
+     * Equivale a regex \b$wakeWord\b sobre texto ya normalizado.
+     */
+    private fun textAfterLastWakeWord(normalized: String, wakeWord: String): String? {
+        val wakeTokens = wakeWord.split(' ').filter { it.isNotEmpty() }
+        if (wakeTokens.isEmpty()) return normalized
+        val tokens = normalized.split(' ').filter { it.isNotEmpty() }
+        var lastEnd = -1
+        var index = 0
+        while (index + wakeTokens.size <= tokens.size) {
+            var matches = true
+            for (offset in wakeTokens.indices) {
+                if (tokens[index + offset] != wakeTokens[offset]) {
+                    matches = false
+                    break
+                }
+            }
+            if (matches) {
+                lastEnd = index + wakeTokens.size
+                index += wakeTokens.size
+            } else {
+                index += 1
+            }
+        }
+        if (lastEnd < 0) return null
+        return tokens.drop(lastEnd).joinToString(" ")
     }
 
     private fun isMusicActive(): Boolean = runCatching {
@@ -766,6 +1030,8 @@ class VoiceListenerService : Service() {
         private const val SAMPLE_RATE = 16000
         private const val COOLDOWN_MS = 2000L
         private const val GLOBAL_COOLDOWN_MS = 1500L
+        private const val PUSH_TO_TALK_DURATION_MS = 5000L
+        private const val PUSH_TO_TALK_VIBRATE_MS = 50L
         private const val MIN_COMMAND_LENGTH = 2
         private val MUSIC_CONTROL_ACTIONS = setOf(
             ActionType.MUSICA_PLAY_PAUSA,
@@ -779,6 +1045,7 @@ class VoiceListenerService : Service() {
         const val ACTION_START = "com.asistvoz.app.action.START_LISTENING"
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"
         const val ACTION_RELOAD_GRAMMAR = "com.asistvoz.app.action.RELOAD_GRAMMAR"
+        const val ACTION_PUSH_TO_TALK = "com.asistvoz.app.action.PUSH_TO_TALK"
 
         @Volatile
         private var isRunning = false

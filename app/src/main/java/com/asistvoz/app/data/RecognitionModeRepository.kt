@@ -15,7 +15,8 @@ import com.asistvoz.app.audio.VoiceListenerService
 object RecognitionModeRepository {
 
     private const val PREFS_NAME = "asistvoz_recognition"
-    private const val KEY_FREE_MODE = "free_mode"
+    // Clave nueva: en v1.0.16 el valor por defecto pasa a ser Modo libre activo.
+    private const val KEY_FREE_MODE = "free_mode_v2"
     private const val KEY_IGNORE_MULTIMEDIA = "ignore_multimedia"
     private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     private const val KEY_WAKE_WORD = "wake_word"
@@ -25,7 +26,7 @@ object RecognitionModeRepository {
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isFreeMode(context: Context): Boolean = prefs(context)
-        .getBoolean(KEY_FREE_MODE, false)
+        .getBoolean(KEY_FREE_MODE, true)
 
     fun setFreeMode(context: Context, enabled: Boolean): Boolean {
         val appContext = context.applicationContext

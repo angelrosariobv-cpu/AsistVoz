@@ -6,6 +6,7 @@
     <string name="notification_title">AsistVoz está escuchando</string>
     <string name="notification_text">Di uno de tus comandos. Toca «Detener» para pausar.</string>
     <string name="notification_stop">Detener</string>
+    <string name="notification_listen_now">Escuchar ahora</string>
     <string name="accessibility_service_label">AsistVoz</string>
     <string name="accessibility_service_description">Permite a AsistVoz bloquear la pantalla, abrir el menú de apagado, tomar capturas de pantalla y deslizar la pantalla hacia abajo mediante comandos de voz. No lee ni almacena el contenido de la pantalla.</string>
 </resources>
