@@ -48,6 +48,9 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
     </queries>
 
     <application
@@ -77,7 +80,7 @@
             android:foregroundServiceType="microphone"
             android:stopWithTask="false" />
 
-        <!-- Servicio de accesibilidad mínimo para bloquear pantalla y abrir el menú de apagado -->
+        <!-- Servicio de accesibilidad mínimo para bloqueo, menú de apagado, capturas y gestos -->
         <service
             android:name=".accessibility.AsistVozAccessibilityService"
             android:exported="true"

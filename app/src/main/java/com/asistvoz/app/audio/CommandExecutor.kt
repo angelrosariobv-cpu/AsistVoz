@@ -3,6 +3,7 @@ package com.asistvoz.app.audio
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.NotificationManager
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -18,13 +19,23 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.MacroStep
+import com.asistvoz.app.data.TimerValue
 import com.asistvoz.app.data.VoiceCommand
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -44,20 +55,40 @@ class CommandExecutor(context: Context) {
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val macroScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     // Solo se accede desde el hilo principal.
     private var currentPlayer: MediaPlayer? = null
 
     fun execute(command: VoiceCommand): String {
+        if (command.action == ActionType.MACRO) {
+            return executeMacro(command.value)
+        }
+        return executeSingleAction(command.action.name, command.value)
+    }
+
+    /**
+     * Ejecuta una única acción por nombre de [ActionType]. Se usa tanto para
+     * comandos normales como para cada [MacroStep]. Nunca permite anidar MACRO.
+     */
+    fun executeSingleAction(actionType: String, value: String): String {
+        val type = ActionType.entries.firstOrNull { it.name == actionType }
+            ?: return "Acción desconocida en la secuencia: $actionType."
+        if (type == ActionType.MACRO) {
+            val message = "No se puede ejecutar una secuencia dentro de otra secuencia."
+            showToast(message)
+            return message
+        }
         return try {
-            when (command.action) {
+            when (type) {
                 ActionType.LINTERNA_ON -> setTorch(true)
                 ActionType.LINTERNA_OFF -> setTorch(false)
-                ActionType.LLAMAR_CONTACTO -> callNumber(command.value)
-                ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(command.value)
-                ActionType.MENSAJE_WHATSAPP -> openWhatsAppMessage(command.value)
-                ActionType.ABRIR_APP -> openApp(command.value)
-                ActionType.REPRODUCIR_AUDIO -> playAudio(command.value)
+                ActionType.LLAMAR_CONTACTO -> callNumber(value)
+                ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(value)
+                ActionType.MENSAJE_WHATSAPP -> openWhatsAppMessage(value)
+                ActionType.ABRIR_APP -> openApp(value)
+                ActionType.REPRODUCIR_AUDIO -> playAudio(value)
+                ActionType.BUSCAR_MUSICA -> searchMusic(value)
                 ActionType.MODO_SILENCIO -> setRingerMode(AudioManager.RINGER_MODE_SILENT)
                 ActionType.MODO_VIBRAR -> setRingerMode(AudioManager.RINGER_MODE_VIBRATE)
                 ActionType.MODO_NORMAL -> setRingerMode(AudioManager.RINGER_MODE_NORMAL)
@@ -75,21 +106,60 @@ class CommandExecutor(context: Context) {
                     KeyEvent.KEYCODE_MEDIA_NEXT,
                     "Siguiente canción."
                 )
-                ActionType.TEMPORIZADOR -> startTimer(command.value)
-                ActionType.ALARMA -> setAlarm(command.value)
+                ActionType.TEMPORIZADOR -> startTimer(value)
+                ActionType.ALARMA -> setAlarm(value)
                 ActionType.BLOQUEAR_PANTALLA -> lockScreen()
                 ActionType.MENU_APAGADO -> openPowerMenu()
+                ActionType.CAPTURA_PANTALLA -> captureScreen()
+                ActionType.DESLIZAR_ABAJO -> swipeDown()
+                ActionType.MACRO -> "No se puede ejecutar una secuencia dentro de otra secuencia."
             }
         } catch (e: SecurityException) {
-            val message = "Permiso denegado: ${e.message ?: command.action.name.lowercase()}."
+            val message = "Permiso denegado: ${e.message ?: type.name.lowercase()}."
             showToast(message)
             message
         } catch (e: Exception) {
             val message = e.message?.takeIf { it.isNotBlank() }
-                ?: "No se pudo ejecutar ${command.action.name.lowercase()}."
+                ?: "No se pudo ejecutar ${type.name.lowercase()}."
             showToast(message)
             message
         }
+    }
+
+    /**
+     * Lanza una corrutina en Dispatchers.Main que recorre los pasos en orden,
+     * ejecuta cada acción con [executeSingleAction] y espera su pausa antes
+     * del siguiente paso.
+     */
+    private fun executeMacro(rawValue: String): String {
+        val steps = MacroStep.parseList(rawValue)
+        if (steps.isEmpty()) {
+            val message = "La macro no tiene pasos configurados."
+            showToast(message)
+            return message
+        }
+        macroScope.launch {
+            try {
+                for ((index, step) in steps.withIndex()) {
+                    val result = executeSingleAction(step.actionType, step.value)
+                    VoiceStateStore.setActionFeedback(
+                        "Secuencia ${index + 1}/${steps.size}: $result"
+                    )
+                    if (index < steps.lastIndex) {
+                        delay(step.delayMs.coerceAtLeast(0L))
+                    }
+                }
+                VoiceStateStore.setActionFeedback("Secuencia completada (${steps.size} pasos).")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "La secuencia se detuvo por un error."
+                showToast(message)
+                VoiceStateStore.setActionFeedback(message)
+            }
+        }
+        return "Ejecutando secuencia de ${steps.size} pasos…"
     }
 
     // ------------------------------------------------------------ Linterna
@@ -279,6 +349,41 @@ class CommandExecutor(context: Context) {
         return "Preparando audio…"
     }
 
+    /**
+     * Pide al reproductor del sistema reproducir una búsqueda por voz. Si
+     * ninguna app responde a MEDIA_PLAY_FROM_SEARCH, abre YouTube Music en
+     * el navegador con la búsqueda indicada.
+     */
+    private fun searchMusic(rawQuery: String): String {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) {
+            val message = "La búsqueda de música necesita una canción o playlist."
+            showToast(message)
+            return message
+        }
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            appContext.startActivity(playIntent)
+            "Buscando música: $query…"
+        } catch (e: Exception) {
+            val fallback = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://music.youtube.com/search?q=${Uri.encode(query)}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                appContext.startActivity(fallback)
+                "Buscando en YouTube Music: $query…"
+            } catch (fallbackError: Exception) {
+                val message = "No se encontró una app de música para buscar «$query»."
+                showToast(message)
+                message
+            }
+        }
+    }
+
     /** Debe llamarse en el hilo principal. */
     private fun stopCurrentPlayer() {
         currentPlayer?.let { player ->
@@ -363,31 +468,27 @@ class CommandExecutor(context: Context) {
     // ------------------------------------------------------------ Temporizador y alarma
 
     private fun startTimer(rawValue: String): String {
-        val seconds = rawValue.trim().toIntOrNull()
+        val seconds = TimerValue.parseSeconds(rawValue)
         if (seconds == null || seconds <= 0) {
-            val message = "El temporizador necesita los segundos (ej. 600 = 10 min)."
+            val message = "Temporizador inválido. Usa minutos (5 = 5 min) o unidad (5m, 30s)."
             showToast(message)
             return message
         }
+        val label = TimerValue.formatLabel(seconds)
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+            putExtra(AlarmClock.EXTRA_MESSAGE, "Temporizador $label")
             putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
             appContext.startActivity(intent)
-            "Temporizador iniciado: ${formatSeconds(seconds)}."
+            "Temporizador iniciado: $label."
         } catch (e: Exception) {
             val message = "No se encontró la app de reloj para poner el temporizador."
             showToast(message)
             message
         }
-    }
-
-    private fun formatSeconds(seconds: Int): String = when {
-        seconds >= 3600 && seconds % 3600 == 0 -> "${seconds / 3600} h"
-        seconds >= 60 && seconds % 60 == 0 -> "${seconds / 60} min"
-        else -> "$seconds s"
     }
 
     private fun setAlarm(rawValue: String): String {
@@ -437,6 +538,33 @@ class CommandExecutor(context: Context) {
         successMessage = "Abriendo menú de apagado…"
     )
 
+    private fun captureScreen(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            val message = "La captura de pantalla requiere Android 9 o superior."
+            showToast(message)
+            return message
+        }
+        return performAccessibilityGlobalAction(
+            action = AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT,
+            purpose = "tomar una captura de pantalla",
+            successMessage = "Captura de pantalla solicitada…"
+        )
+    }
+
+    private fun swipeDown(): String {
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("deslizar la pantalla hacia abajo")
+            return "Activa el servicio de accesibilidad de AsistVoz para deslizar la pantalla."
+        }
+        val dispatched = AsistVozAccessibilityService.performSwipeDownIfConnected()
+        if (!dispatched) {
+            val message = "No se pudo deslizar la pantalla. Revisa el servicio de accesibilidad de AsistVoz."
+            showToast(message)
+            return message
+        }
+        return "Deslizando pantalla hacia abajo…"
+    }
+
     private fun performAccessibilityGlobalAction(
         action: Int,
         purpose: String,
@@ -470,8 +598,9 @@ class CommandExecutor(context: Context) {
         }
     }
 
-    /** Libera el reproductor al destruirse el servicio. */
+    /** Libera el reproductor y cancela macros en curso al destruirse el servicio. */
     fun release() {
+        macroScope.cancel()
         mainHandler.post { stopCurrentPlayer() }
     }
 

@@ -7,13 +7,17 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -23,6 +27,8 @@ import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.MacroStep
+import com.asistvoz.app.data.TimerValue
 import com.asistvoz.app.data.VoiceCommand
 
 internal enum class ActionCategory(val label: String) {
@@ -31,7 +37,8 @@ internal enum class ActionCategory(val label: String) {
     APPS("Apps y multimedia"),
     SONIDO("Sonido y música"),
     TIEMPO("Temporizador y alarma"),
-    SISTEMA("Sistema y pantalla")
+    SISTEMA("Sistema y pantalla"),
+    MACRO("Macros / Secuencias")
 }
 
 internal fun actionCategory(action: ActionType): ActionCategory = when (action) {
@@ -43,7 +50,8 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.LINTERNA_OFF -> ActionCategory.LINTERNA
 
     ActionType.ABRIR_APP,
-    ActionType.REPRODUCIR_AUDIO -> ActionCategory.APPS
+    ActionType.REPRODUCIR_AUDIO,
+    ActionType.BUSCAR_MUSICA -> ActionCategory.APPS
 
     ActionType.MODO_SILENCIO,
     ActionType.MODO_VIBRAR,
@@ -58,7 +66,11 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.ALARMA -> ActionCategory.TIEMPO
 
     ActionType.BLOQUEAR_PANTALLA,
-    ActionType.MENU_APAGADO -> ActionCategory.SISTEMA
+    ActionType.MENU_APAGADO,
+    ActionType.CAPTURA_PANTALLA,
+    ActionType.DESLIZAR_ABAJO -> ActionCategory.SISTEMA
+
+    ActionType.MACRO -> ActionCategory.MACRO
 }
 
 internal fun actionTitle(action: ActionType): String = when (action) {
@@ -69,8 +81,11 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.MENSAJE_WHATSAPP -> "Mensaje rápido (WhatsApp)"
     ActionType.ABRIR_APP -> "Abrir una aplicación"
     ActionType.REPRODUCIR_AUDIO -> "Reproducir un audio"
+    ActionType.BUSCAR_MUSICA -> "Buscar música"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
+    ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
+    ActionType.DESLIZAR_ABAJO -> "Deslizar pantalla abajo"
     ActionType.MODO_SILENCIO -> "Modo silencio"
     ActionType.MODO_VIBRAR -> "Modo vibración"
     ActionType.MODO_NORMAL -> "Modo normal"
@@ -81,6 +96,7 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.MUSICA_PLAY_PAUSA -> "Reproducir / pausar música"
     ActionType.TEMPORIZADOR -> "Temporizador"
     ActionType.ALARMA -> "Alarma"
+    ActionType.MACRO -> "Macro / Secuencia"
 }
 
 internal fun actionShortHint(action: ActionType): String = when (action) {
@@ -91,8 +107,11 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.MENSAJE_WHATSAPP -> "Abre WhatsApp con un mensaje preescrito"
     ActionType.ABRIR_APP -> "Abre una app por su packageName"
     ActionType.REPRODUCIR_AUDIO -> "Reproduce un MP3 o WAV de tu teléfono"
+    ActionType.BUSCAR_MUSICA -> "Busca y reproduce una canción o playlist"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquea la pantalla (requiere accesibilidad)"
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
+    ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
+    ActionType.DESLIZAR_ABAJO -> "Desliza hacia abajo para bajar o siguiente video (requiere accesibilidad)"
     ActionType.MODO_SILENCIO -> "Silencia el teléfono (requiere acceso a No molestar)"
     ActionType.MODO_VIBRAR -> "Pone el teléfono en vibración"
     ActionType.MODO_NORMAL -> "Restaura el timbre normal"
@@ -101,8 +120,9 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.MUSICA_SIGUIENTE -> "Salta a la siguiente canción"
     ActionType.MUSICA_ANTERIOR -> "Salta a la canción anterior"
     ActionType.MUSICA_PLAY_PAUSA -> "Alterna entre reproducir y pausar"
-    ActionType.TEMPORIZADOR -> "Inicia un temporizador en segundos"
+    ActionType.TEMPORIZADOR -> "Minutos directos (5) o con unidad (5m, 30s)"
     ActionType.ALARMA -> "Programa una alarma a la hora indicada"
+    ActionType.MACRO -> "Ejecuta varios pasos en orden con pausas"
 }
 
 internal fun actionIcon(action: ActionType): ImageVector = when (action) {
@@ -113,8 +133,11 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.MENSAJE_WHATSAPP -> Icons.Default.Send
     ActionType.ABRIR_APP -> Icons.Default.Apps
     ActionType.REPRODUCIR_AUDIO -> Icons.Default.MusicNote
+    ActionType.BUSCAR_MUSICA -> Icons.Default.Search
     ActionType.BLOQUEAR_PANTALLA -> Icons.Default.Lock
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
+    ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
+    ActionType.DESLIZAR_ABAJO -> Icons.Default.KeyboardArrowDown
     ActionType.MODO_SILENCIO -> Icons.Default.NotificationsOff
     ActionType.MODO_VIBRAR -> Icons.Default.Vibration
     ActionType.MODO_NORMAL -> Icons.Default.Notifications
@@ -125,6 +148,7 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.MUSICA_PLAY_PAUSA -> Icons.Default.PlayArrow
     ActionType.TEMPORIZADOR -> Icons.Default.Timer
     ActionType.ALARMA -> Icons.Default.Alarm
+    ActionType.MACRO -> Icons.Default.List
 }
 
 internal fun actionValueSummary(command: VoiceCommand): String = when (command.action) {
@@ -132,6 +156,8 @@ internal fun actionValueSummary(command: VoiceCommand): String = when (command.a
     ActionType.LINTERNA_OFF,
     ActionType.BLOQUEAR_PANTALLA,
     ActionType.MENU_APAGADO,
+    ActionType.CAPTURA_PANTALLA,
+    ActionType.DESLIZAR_ABAJO,
     ActionType.MODO_SILENCIO,
     ActionType.MODO_VIBRAR,
     ActionType.MODO_NORMAL,
@@ -160,11 +186,33 @@ internal fun actionValueSummary(command: VoiceCommand): String = when (command.a
     ActionType.REPRODUCIR_AUDIO ->
         if (command.value.isBlank()) "Sin audio configurado" else "Audio: ${audioDisplayName(command.value)}"
 
+    ActionType.BUSCAR_MUSICA ->
+        if (command.value.isBlank()) "Sin búsqueda configurada" else "Buscar: ${command.value}"
+
     ActionType.TEMPORIZADOR ->
-        if (command.value.isBlank()) "Sin duración configurada" else "Duración: ${command.value} s"
+        if (command.value.isBlank()) {
+            "Sin duración configurada"
+        } else {
+            "Duración: ${TimerValue.describe(command.value)}"
+        }
 
     ActionType.ALARMA ->
         if (command.value.isBlank()) "Sin hora configurada" else "Hora: ${command.value}"
+
+    ActionType.MACRO -> {
+        val steps = MacroStep.parseList(command.value)
+        if (steps.isEmpty()) {
+            "Secuencia: 0 pasos"
+        } else {
+            val detail = steps.mapIndexed { index, step ->
+                val title = ActionType.entries.firstOrNull { it.name == step.actionType }
+                    ?.let { actionTitle(it) }
+                    ?: step.actionType
+                "Paso ${index + 1}: $title"
+            }.joinToString(" → ")
+            "Secuencia: ${steps.size} pasos ($detail)"
+        }
+    }
 }
 
 internal fun audioDisplayName(uriString: String): String {

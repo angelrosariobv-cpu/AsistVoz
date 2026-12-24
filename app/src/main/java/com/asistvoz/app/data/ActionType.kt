@@ -14,6 +14,7 @@ enum class ActionType(val title: String, val description: String) {
     // Apps y multimedia
     ABRIR_APP("Abrir una aplicación", "Abre una app instalada por su nombre de paquete"),
     REPRODUCIR_AUDIO("Reproducir audio", "Reproduce un archivo de audio local (MP3, WAV…)"),
+    BUSCAR_MUSICA("Buscar música", "Busca y reproduce una canción o playlist por voz"),
 
     // Sonido y música
     MODO_SILENCIO("Modo silencio", "Silencia el teléfono (requiere acceso a No molestar)"),
@@ -26,10 +27,15 @@ enum class ActionType(val title: String, val description: String) {
     MUSICA_SIGUIENTE("Siguiente canción", "Salta a la siguiente canción"),
 
     // Temporizador y alarma
-    TEMPORIZADOR("Temporizador", "Inicia un temporizador en segundos"),
+    TEMPORIZADOR("Temporizador", "Inicia un temporizador (minutos directos o con unidad: 5, 5m, 30s)"),
     ALARMA("Alarma", "Programa una alarma a la hora indicada"),
 
     // Sistema y pantalla
     BLOQUEAR_PANTALLA("Bloquear pantalla", "Bloquea la pantalla (requiere accesibilidad)"),
-    MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar")
+    MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar"),
+    CAPTURA_PANTALLA("Captura de pantalla", "Toma una captura de pantalla (requiere accesibilidad)"),
+    DESLIZAR_ABAJO("Deslizar pantalla abajo", "Desliza hacia abajo para bajar o pasar al siguiente video (requiere accesibilidad)"),
+
+    // Macros / secuencias
+    MACRO("Macro / Secuencia", "Ejecuta varios pasos en orden con pausas configurables")
 }

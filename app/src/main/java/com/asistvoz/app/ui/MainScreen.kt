@@ -80,6 +80,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
+import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.VoiceCommand
@@ -1183,7 +1184,7 @@ private fun AccessibilityCard(onEnable: () -> Unit) {
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Activa Accesibilidad para bloquear la pantalla y abrir el menú de apagado con la voz.",
+                        text = "Activa Accesibilidad para bloquear la pantalla, abrir el menú de apagado, tomar capturas y deslizar la pantalla con la voz.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1317,7 +1318,7 @@ private fun CommandCard(
                         text = actionValueSummary(command),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = if (command.action == ActionType.MACRO) 4 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

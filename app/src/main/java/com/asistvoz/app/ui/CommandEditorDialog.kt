@@ -62,7 +62,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.MacroStep
 import com.asistvoz.app.data.TextNormalizer
+import com.asistvoz.app.data.TimerValue
 import com.asistvoz.app.data.VoiceCommand
 import java.util.UUID
 
@@ -89,13 +91,24 @@ fun CommandEditorDialog(
     }
     var value by remember(command?.id) {
         mutableStateOf(
-            if (initialIsWhatsAppMessage) {
-                initialRawValue.substringBefore('|')
-            } else {
-                initialRawValue
+            when {
+                initialAction == ActionType.MENSAJE_WHATSAPP ->
+                    initialRawValue.substringBefore('|')
+                initialAction == ActionType.MACRO -> ""
+                else -> initialRawValue
             }
         )
     }
+    var macroSteps by remember(command?.id) {
+        mutableStateOf(
+            if (initialAction == ActionType.MACRO) {
+                MacroStep.parseList(initialRawValue)
+            } else {
+                emptyList()
+            }
+        )
+    }
+    var macroError by remember(command?.id) { mutableStateOf<String?>(null) }
     var whatsAppMessage by remember(command?.id) {
         mutableStateOf(
             if (initialIsWhatsAppMessage) initialRawValue.substringAfter('|', "") else ""
@@ -178,7 +191,9 @@ fun CommandEditorDialog(
             ActionType.BAJAR_VOLUMEN,
             ActionType.MUSICA_ANTERIOR,
             ActionType.MUSICA_PLAY_PAUSA,
-            ActionType.MUSICA_SIGUIENTE -> ""
+            ActionType.MUSICA_SIGUIENTE,
+            ActionType.CAPTURA_PANTALLA,
+            ActionType.DESLIZAR_ABAJO -> ""
 
             ActionType.LLAMAR_CONTACTO,
             ActionType.ABRIR_CHAT_WHATSAPP,
@@ -214,12 +229,39 @@ fun CommandEditorDialog(
             }
 
             ActionType.TEMPORIZADOR -> {
-                val seconds = value.trim().toIntOrNull()
-                if (seconds == null || seconds <= 0) {
-                    valueError = "Escribe los segundos (ej. 600 = 10 min)."
+                val normalized = TimerValue.normalizeForStorage(value)
+                if (normalized == null) {
+                    valueError = "Escribe minutos (5 = 5 min) o duración con unidad (5m, 30s)."
                     return
                 }
-                seconds.toString()
+                normalized
+            }
+
+            ActionType.BUSCAR_MUSICA -> {
+                val query = value.trim()
+                if (query.isEmpty()) {
+                    valueError = "Escribe la canción o playlist que quieres buscar."
+                    return
+                }
+                query
+            }
+
+            ActionType.MACRO -> {
+                if (macroSteps.isEmpty()) {
+                    macroError = "Añade al menos un paso a la secuencia."
+                    return
+                }
+                val invalid = macroSteps.firstOrNull { step ->
+                    step.actionType == ActionType.MACRO.name ||
+                        ActionType.entries.none { it.name == step.actionType }
+                }
+                if (invalid != null) {
+                    macroError = "La secuencia contiene una acción no válida."
+                    return
+                }
+                MacroStep.encodeList(
+                    macroSteps.map { step -> step.copy(delayMs = step.delayMs.coerceAtLeast(0L)) }
+                )
             }
 
             ActionType.ALARMA -> {
@@ -407,11 +449,19 @@ fun CommandEditorDialog(
                                                         value = originalValue.substringBefore('|')
                                                         whatsAppMessage =
                                                             originalValue.substringAfter('|', "")
+                                                        macroSteps = emptyList()
+                                                    } else if (option == ActionType.MACRO) {
+                                                        value = ""
+                                                        whatsAppMessage = ""
+                                                        macroSteps =
+                                                            MacroStep.parseList(originalValue)
                                                     } else {
                                                         value = originalValue
                                                         whatsAppMessage = ""
+                                                        macroSteps = emptyList()
                                                     }
                                                     valueError = null
+                                                    macroError = null
                                                     pickedContactName = null
                                                     pickedContactError = null
                                                     pickedAppLabel = null
@@ -442,9 +492,12 @@ fun CommandEditorDialog(
                             )
                         }
 
-                        ActionType.BLOQUEAR_PANTALLA, ActionType.MENU_APAGADO -> {
+                        ActionType.BLOQUEAR_PANTALLA,
+                        ActionType.MENU_APAGADO,
+                        ActionType.CAPTURA_PANTALLA,
+                        ActionType.DESLIZAR_ABAJO -> {
                             Text(
-                                text = "Requiere el servicio de accesibilidad de AsistVoz. Si aún no está activo, la app te llevará a los ajustes de Accesibilidad.",
+                                text = "Requiere el servicio de accesibilidad de AsistVoz (acciones globales y gestos). Si aún no está activo, la app te llevará a los ajustes de Accesibilidad.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -598,13 +651,74 @@ fun CommandEditorDialog(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text("Duración") },
-                                placeholder = { Text("600") },
+                                placeholder = { Text("5 = 5 min · 5m · 30s") },
                                 supportingText = {
-                                    Text(valueError ?: "Segundos (ej. 600 = 10 min)")
+                                    Text(
+                                        valueError
+                                            ?: "Minutos directos (5 = 5 min) o con unidad (5m, 30s). Números de 60 o más se toman como segundos (300 = 5 min)."
+                                    )
                                 },
                                 isError = valueError != null,
                                 singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    keyboardType = KeyboardType.Text
+                                )
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Tiempo fijo rápido",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            TimerQuickChips(
+                                selectedValue = value,
+                                onSelectMinutes = { minutes ->
+                                    value = TimerValue.chipValue(minutes)
+                                    valueError = null
+                                }
+                            )
+                        }
+
+                        ActionType.BUSCAR_MUSICA -> {
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = {
+                                    value = it
+                                    valueError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Canción o playlist a buscar") },
+                                placeholder = { Text("Scooby Doo") },
+                                supportingText = {
+                                    Text(
+                                        valueError
+                                            ?: "Se pedirá al reproductor de música del teléfono que reproduzca esta búsqueda; si no hay app compatible, se abrirá YouTube Music."
+                                    )
+                                },
+                                isError = valueError != null,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None
+                                )
+                            )
+                        }
+
+                        ActionType.MACRO -> {
+                            Text(
+                                text = "Pasos de la secuencia (se ejecutan en orden con su pausa):",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            MacroStepsEditor(
+                                steps = macroSteps,
+                                error = macroError,
+                                onStepsChange = { updated ->
+                                    macroSteps = updated
+                                    macroError = null
+                                }
                             )
                         }
 
