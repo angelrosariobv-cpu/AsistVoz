@@ -30,7 +30,9 @@ data class VoiceState(
     val activeGrammarJson: String = "",
     val freeMode: Boolean = false,
     val aliasMatch: String = "",
-    val noMatchMessage: String = ""
+    val noMatchMessage: String = "",
+    val pushToTalkActive: Boolean = false,
+    val isRepeating: Boolean = false
 ) {
     val isActive: Boolean
         get() = status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING
@@ -116,6 +118,14 @@ object VoiceStateStore {
                 freeMode = freeMode
             )
         }
+    }
+
+    fun setPushToTalkActive(active: Boolean) = _state.update {
+        if (it.pushToTalkActive == active) it else it.copy(pushToTalkActive = active)
+    }
+
+    fun setRepeating(active: Boolean) = _state.update {
+        if (it.isRepeating == active) it else it.copy(isRepeating = active)
     }
 
     // Alias usados por VoiceListenerService.

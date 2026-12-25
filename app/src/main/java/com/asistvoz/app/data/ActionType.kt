@@ -37,7 +37,10 @@ enum class ActionType(val title: String, val description: String) {
     MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar"),
     CAPTURA_PANTALLA("Captura de pantalla", "Toma una captura de pantalla (requiere accesibilidad)"),
     DESLIZAR_ABAJO("Deslizar pantalla abajo", "Desliza hacia abajo para bajar o pasar al siguiente video (requiere accesibilidad)"),
+    DESLIZAR_ARRIBA("Deslizar pantalla arriba", "Desliza hacia arriba para avanzar al siguiente video o contenido (requiere accesibilidad)"),
     CLICK_PANTALLA("Click en pantalla", "Toca un punto exacto de la pantalla por coordenadas relativas x%,y% (requiere accesibilidad)"),
+    DOBLE_CLICK_PANTALLA("Doble click en pantalla", "Toca dos veces un punto exacto de la pantalla por coordenadas relativas x%,y% (requiere accesibilidad)"),
+    CLICK_MANTENIDO("Click mantenido en pantalla", "Mantiene pulsado un punto exacto de la pantalla por coordenadas relativas x%,y% (requiere accesibilidad)"),
 
     // Macros / secuencias
     MACRO("Macro / Secuencia", "Ejecuta varios pasos en orden con pausas configurables")

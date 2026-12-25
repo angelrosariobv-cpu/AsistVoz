@@ -15,11 +15,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
+import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
+import com.asistvoz.app.overlay.FloatingButtonService
 import com.asistvoz.app.data.BackupData
 import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
@@ -149,13 +151,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _wakeWord = MutableStateFlow(RecognitionModeRepository.DEFAULT_WAKE_WORD)
     val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
 
+    private val _floatingBubbleEnabled = MutableStateFlow(false)
+    val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
+
     private data class BootstrapState(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
         val wakeWordEnabled: Boolean,
-        val wakeWord: String
+        val wakeWord: String,
+        val floatingBubbleEnabled: Boolean
     )
 
     private data class ImportApplyResult(
@@ -178,13 +184,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadBootstrapState() {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
+                val bubblePref = RecognitionModeRepository.isFloatingBubbleEnabled(app)
+                val bubbleEnabled = bubblePref && Settings.canDrawOverlays(app)
+                if (bubblePref && !bubbleEnabled) {
+                    RecognitionModeRepository.setFloatingBubbleEnabled(app, false)
+                }
                 BootstrapState(
                     commands = CommandRepository.loadCommands(app),
                     slangEntries = SlangDictionaryRepository.loadEntries(app),
                     freeMode = RecognitionModeRepository.isFreeMode(app),
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
                     wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(app),
-                    wakeWord = RecognitionModeRepository.wakeWord(app)
+                    wakeWord = RecognitionModeRepository.wakeWord(app),
+                    floatingBubbleEnabled = bubbleEnabled
                 )
             }
             _commands.value = loaded.commands
@@ -193,6 +205,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ignoreMultimedia.value = loaded.ignoreMultimedia
             _wakeWordEnabled.value = loaded.wakeWordEnabled
             _wakeWord.value = loaded.wakeWord
+            _floatingBubbleEnabled.value = loaded.floatingBubbleEnabled
+            if (loaded.floatingBubbleEnabled) {
+                FloatingButtonService.start(app)
+            }
             refreshGrammarStats()
         }
     }
@@ -355,6 +371,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_wakeWordEnabled.value) {
                 showMessage("Palabra de activación guardada: «${_wakeWord.value}».")
             }
+        }
+    }
+
+    // ======================= Burbuja flotante =======================
+
+    /** Sincroniza el estado de la burbuja con el permiso de overlay al volver a la app. */
+    fun refreshFloatingBubbleState() {
+        val pref = RecognitionModeRepository.isFloatingBubbleEnabled(app)
+        val canDraw = Settings.canDrawOverlays(app)
+        val enabled = pref && canDraw
+        if (pref && !canDraw) {
+            RecognitionModeRepository.setFloatingBubbleEnabled(app, false)
+        }
+        if (_floatingBubbleEnabled.value != enabled) {
+            _floatingBubbleEnabled.value = enabled
+        }
+        if (enabled) {
+            FloatingButtonService.start(app)
+        } else {
+            FloatingButtonService.stop(app)
+        }
+    }
+
+    fun setFloatingBubbleEnabled(enabled: Boolean) {
+        if (enabled && !Settings.canDrawOverlays(app)) {
+            _floatingBubbleEnabled.value = false
+            showMessage(
+                "Concede «Mostrar sobre otras aplicaciones» para activar la burbuja flotante."
+            )
+            return
+        }
+        _floatingBubbleEnabled.value = enabled
+        RecognitionModeRepository.setFloatingBubbleEnabled(app, enabled)
+        if (enabled) {
+            FloatingButtonService.start(app)
+        } else {
+            FloatingButtonService.stop(app)
+        }
+        showMessage(
+            if (enabled) {
+                "Burbuja flotante activada. Tócala para escuchar 5 s o detener un bucle."
+            } else {
+                "Burbuja flotante desactivada."
+            }
+        )
+    }
+
+    // ======================= Panel / Probar / Bucle =======================
+
+    /** Ejecuta un comando o macro al instante desde el Panel o el botón Probar. */
+    fun runCommand(command: VoiceCommand) {
+        viewModelScope.launch {
+            val feedback = runCatching {
+                CommandDispatcher.executor(app).execute(command)
+            }.getOrElse { error ->
+                val detail = error.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
+                "No se pudo ejecutar el comando: $detail."
+            }
+            VoiceStateStore.setActionFeedback(feedback)
+            if (feedback.isNotBlank()) showToast(feedback)
+        }
+    }
+
+    /** Detiene inmediatamente el bucle activo (banner «Detener bucle»). */
+    fun stopLoop() {
+        val stopped = CommandDispatcher.stopLoop(app)
+        if (!stopped) {
+            VoiceStateStore.setRepeating(false)
+            showToast("No hay ningún bucle activo.")
         }
     }
 

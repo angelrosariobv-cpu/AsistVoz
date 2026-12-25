@@ -112,6 +112,11 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Burbuja flotante verde neón (escucha rápida 5 s / detener bucle) -->
+        <service
+            android:name=".overlay.FloatingButtonService"
+            android:exported="false" />
+
         <!-- Overlay transparente para elegir un punto de la pantalla (CLICK_PANTALLA) -->
         <service
             android:name=".overlay.PointPickerOverlayService"

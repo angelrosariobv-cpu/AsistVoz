@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
@@ -77,7 +78,10 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.MENU_APAGADO,
     ActionType.CAPTURA_PANTALLA,
     ActionType.DESLIZAR_ABAJO,
-    ActionType.CLICK_PANTALLA -> ActionCategory.SISTEMA
+    ActionType.DESLIZAR_ARRIBA,
+    ActionType.CLICK_PANTALLA,
+    ActionType.DOBLE_CLICK_PANTALLA,
+    ActionType.CLICK_MANTENIDO -> ActionCategory.SISTEMA
 
     ActionType.MACRO -> ActionCategory.MACRO
 }
@@ -97,7 +101,10 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
     ActionType.DESLIZAR_ABAJO -> "Deslizar pantalla abajo"
+    ActionType.DESLIZAR_ARRIBA -> "Deslizar pantalla arriba"
     ActionType.CLICK_PANTALLA -> "Click en pantalla"
+    ActionType.DOBLE_CLICK_PANTALLA -> "Doble click en pantalla"
+    ActionType.CLICK_MANTENIDO -> "Click mantenido"
     ActionType.MODO_SILENCIO -> "Modo silencio"
     ActionType.MODO_VIBRAR -> "Modo vibración"
     ActionType.MODO_NORMAL -> "Modo normal"
@@ -126,7 +133,10 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
     ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
     ActionType.DESLIZAR_ABAJO -> "Desliza hacia abajo para bajar o siguiente video (requiere accesibilidad)"
+    ActionType.DESLIZAR_ARRIBA -> "Desliza hacia arriba para avanzar al siguiente video o contenido (requiere accesibilidad)"
     ActionType.CLICK_PANTALLA -> "Toca un punto exacto de la pantalla (requiere accesibilidad)"
+    ActionType.DOBLE_CLICK_PANTALLA -> "Toca dos veces un punto exacto de la pantalla (requiere accesibilidad)"
+    ActionType.CLICK_MANTENIDO -> "Mantiene pulsado un punto exacto de la pantalla (requiere accesibilidad)"
     ActionType.MODO_SILENCIO -> "Silencia el teléfono (requiere acceso a No molestar)"
     ActionType.MODO_VIBRAR -> "Pone el teléfono en vibración"
     ActionType.MODO_NORMAL -> "Restaura el timbre normal"
@@ -155,7 +165,10 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
     ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
     ActionType.DESLIZAR_ABAJO -> Icons.Default.KeyboardArrowDown
+    ActionType.DESLIZAR_ARRIBA -> Icons.Default.KeyboardArrowUp
     ActionType.CLICK_PANTALLA -> Icons.Default.TouchApp
+    ActionType.DOBLE_CLICK_PANTALLA -> Icons.Default.TouchApp
+    ActionType.CLICK_MANTENIDO -> Icons.Default.TouchApp
     ActionType.MODO_SILENCIO -> Icons.Default.NotificationsOff
     ActionType.MODO_VIBRAR -> Icons.Default.Vibration
     ActionType.MODO_NORMAL -> Icons.Default.Notifications
@@ -239,6 +252,29 @@ internal fun actionStepSummary(
         }
     }
 
+    ActionType.DOBLE_CLICK_PANTALLA -> {
+        val point = ScreenPoint.parse(value)
+        if (point == null) {
+            "Doble click: sin punto"
+        } else {
+            val x = (point.xPercent * 100f).roundToInt()
+            val y = (point.yPercent * 100f).roundToInt()
+            "Doble click: $x%, $y%"
+        }
+    }
+
+    ActionType.CLICK_MANTENIDO -> {
+        val point = ScreenPoint.parse(value)
+        if (point == null) {
+            "Click mantenido: sin punto"
+        } else {
+            val x = (point.xPercent * 100f).roundToInt()
+            val y = (point.yPercent * 100f).roundToInt()
+            val holdMs = ScreenPoint.parseHoldDurationMs(value)
+            "Click mantenido: $x%, $y% ($holdMs ms)"
+        }
+    }
+
     ActionType.MODO_SILENCIO -> "Modo silencio"
     ActionType.MODO_VIBRAR -> "Modo vibración"
     ActionType.MODO_NORMAL -> "Modo normal"
@@ -251,99 +287,131 @@ internal fun actionStepSummary(
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
     ActionType.DESLIZAR_ABAJO -> "Deslizar pantalla abajo"
+    ActionType.DESLIZAR_ARRIBA -> "Deslizar pantalla arriba"
     ActionType.MACRO -> "Secuencia"
 }
 
 internal fun actionValueSummary(
     command: VoiceCommand,
     appLabelResolver: (String) -> String? = { null }
-): String = when (command.action) {
-    ActionType.LINTERNA_ON,
-    ActionType.LINTERNA_OFF,
-    ActionType.BLOQUEAR_PANTALLA,
-    ActionType.MENU_APAGADO,
-    ActionType.CAPTURA_PANTALLA,
-    ActionType.DESLIZAR_ABAJO,
-    ActionType.MODO_SILENCIO,
-    ActionType.MODO_VIBRAR,
-    ActionType.MODO_NORMAL,
-    ActionType.SUBIR_VOLUMEN,
-    ActionType.BAJAR_VOLUMEN,
-    ActionType.MUSICA_SIGUIENTE,
-    ActionType.MUSICA_ANTERIOR,
-    ActionType.MUSICA_PLAY_PAUSA -> "No necesita configuración adicional"
+): String {
+    val base = when (command.action) {
+        ActionType.LINTERNA_ON,
+        ActionType.LINTERNA_OFF,
+        ActionType.BLOQUEAR_PANTALLA,
+        ActionType.MENU_APAGADO,
+        ActionType.CAPTURA_PANTALLA,
+        ActionType.DESLIZAR_ABAJO,
+        ActionType.DESLIZAR_ARRIBA,
+        ActionType.MODO_SILENCIO,
+        ActionType.MODO_VIBRAR,
+        ActionType.MODO_NORMAL,
+        ActionType.SUBIR_VOLUMEN,
+        ActionType.BAJAR_VOLUMEN,
+        ActionType.MUSICA_SIGUIENTE,
+        ActionType.MUSICA_ANTERIOR,
+        ActionType.MUSICA_PLAY_PAUSA -> "No necesita configuración adicional"
 
-    ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP ->
-        if (command.value.isBlank()) "Sin número configurado" else "Número: ${command.value}"
+        ActionType.LLAMAR_CONTACTO, ActionType.ABRIR_CHAT_WHATSAPP ->
+            if (command.value.isBlank()) "Sin número configurado" else "Número: ${command.value}"
 
-    ActionType.MENSAJE_WHATSAPP -> {
-        val number = command.value.substringBefore('|').trim()
-        val message = command.value.substringAfter('|', "").trim()
-        when {
-            number.isEmpty() -> "Sin número configurado"
-            message.isEmpty() -> "Número: $number"
-            else -> "Número: $number · Mensaje: $message"
+        ActionType.MENSAJE_WHATSAPP -> {
+            val number = command.value.substringBefore('|').trim()
+            val message = command.value.substringAfter('|', "").trim()
+            when {
+                number.isEmpty() -> "Sin número configurado"
+                message.isEmpty() -> "Número: $number"
+                else -> "Número: $number · Mensaje: $message"
+            }
+        }
+
+        ActionType.BUSCAR_GRUPO_WHATSAPP ->
+            if (command.value.isBlank()) "Sin grupo configurado" else "Grupo: ${command.value}"
+
+        ActionType.ABRIR_APP -> {
+            if (command.value.isBlank()) {
+                "Sin app configurada"
+            } else {
+                val label = appLabelResolver(command.value)?.takeIf { it.isNotBlank() }
+                if (label != null) "App: $label (${command.value})" else "App: ${command.value}"
+            }
+        }
+
+        ActionType.ABRIR_URL ->
+            if (command.value.isBlank()) "Sin URL configurada" else "URL: ${command.value}"
+
+        ActionType.CLICK_PANTALLA -> {
+            val point = ScreenPoint.parse(command.value)
+            if (point == null) {
+                "Sin punto configurado"
+            } else {
+                val x = (point.xPercent * 100f).roundToInt()
+                val y = (point.yPercent * 100f).roundToInt()
+                "Punto: $x %, $y % (${point.format()})"
+            }
+        }
+
+        ActionType.DOBLE_CLICK_PANTALLA -> {
+            val point = ScreenPoint.parse(command.value)
+            if (point == null) {
+                "Sin punto configurado"
+            } else {
+                val x = (point.xPercent * 100f).roundToInt()
+                val y = (point.yPercent * 100f).roundToInt()
+                "Doble click: $x %, $y % (${point.format()})"
+            }
+        }
+
+        ActionType.CLICK_MANTENIDO -> {
+            val point = ScreenPoint.parse(command.value)
+            if (point == null) {
+                "Sin punto configurado"
+            } else {
+                val x = (point.xPercent * 100f).roundToInt()
+                val y = (point.yPercent * 100f).roundToInt()
+                val holdMs = ScreenPoint.parseHoldDurationMs(command.value)
+                "Click mantenido: $x %, $y % ($holdMs ms)"
+            }
+        }
+
+        ActionType.REPRODUCIR_AUDIO ->
+            if (command.value.isBlank()) "Sin audio configurado" else "Audio: ${audioDisplayName(command.value)}"
+
+        ActionType.BUSCAR_MUSICA ->
+            if (command.value.isBlank()) "Sin búsqueda configurada" else "Buscar: ${command.value}"
+
+        ActionType.TEMPORIZADOR ->
+            if (command.value.isBlank()) {
+                "Sin duración configurada"
+            } else {
+                "Duración: ${TimerValue.describe(command.value)}"
+            }
+
+        ActionType.ALARMA ->
+            if (command.value.isBlank()) "Sin hora configurada" else "Hora: ${command.value}"
+
+        ActionType.MACRO -> {
+            val steps = MacroStep.parseList(command.value)
+            if (steps.isEmpty()) {
+                "Secuencia: 0 pasos"
+            } else {
+                val detail = steps.mapIndexed { index, step ->
+                    val type = ActionType.entries.firstOrNull { it.name == step.actionType }
+                    val summary = if (type != null) {
+                        actionStepSummary(type, step.value, appLabelResolver)
+                    } else {
+                        step.actionType
+                    }
+                    "Paso ${index + 1}: $summary"
+                }.joinToString(" → ")
+                "Secuencia: ${steps.size} pasos ($detail)"
+            }
         }
     }
-
-    ActionType.BUSCAR_GRUPO_WHATSAPP ->
-        if (command.value.isBlank()) "Sin grupo configurado" else "Grupo: ${command.value}"
-
-    ActionType.ABRIR_APP -> {
-        if (command.value.isBlank()) {
-            "Sin app configurada"
-        } else {
-            val label = appLabelResolver(command.value)?.takeIf { it.isNotBlank() }
-            if (label != null) "App: $label (${command.value})" else "App: ${command.value}"
-        }
-    }
-
-    ActionType.ABRIR_URL ->
-        if (command.value.isBlank()) "Sin URL configurada" else "URL: ${command.value}"
-
-    ActionType.CLICK_PANTALLA -> {
-        val point = ScreenPoint.parse(command.value)
-        if (point == null) {
-            "Sin punto configurado"
-        } else {
-            val x = (point.xPercent * 100f).roundToInt()
-            val y = (point.yPercent * 100f).roundToInt()
-            "Punto: $x %, $y % (${point.format()})"
-        }
-    }
-
-    ActionType.REPRODUCIR_AUDIO ->
-        if (command.value.isBlank()) "Sin audio configurado" else "Audio: ${audioDisplayName(command.value)}"
-
-    ActionType.BUSCAR_MUSICA ->
-        if (command.value.isBlank()) "Sin búsqueda configurada" else "Buscar: ${command.value}"
-
-    ActionType.TEMPORIZADOR ->
-        if (command.value.isBlank()) {
-            "Sin duración configurada"
-        } else {
-            "Duración: ${TimerValue.describe(command.value)}"
-        }
-
-    ActionType.ALARMA ->
-        if (command.value.isBlank()) "Sin hora configurada" else "Hora: ${command.value}"
-
-    ActionType.MACRO -> {
-        val steps = MacroStep.parseList(command.value)
-        if (steps.isEmpty()) {
-            "Secuencia: 0 pasos"
-        } else {
-            val detail = steps.mapIndexed { index, step ->
-                val type = ActionType.entries.firstOrNull { it.name == step.actionType }
-                val summary = if (type != null) {
-                    actionStepSummary(type, step.value, appLabelResolver)
-                } else {
-                    step.actionType
-                }
-                "Paso ${index + 1}: $summary"
-            }.joinToString(" → ")
-            "Secuencia: ${steps.size} pasos ($detail)"
-        }
+    return if (command.hasRepeat) {
+        "$base · Bucle: cada ${command.repeatIntervalSeconds} s durante ${command.repeatDurationSeconds} s"
+    } else {
+        base
     }
 }
 

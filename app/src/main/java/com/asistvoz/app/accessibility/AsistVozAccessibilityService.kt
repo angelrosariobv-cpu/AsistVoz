@@ -77,6 +77,50 @@ class AsistVozAccessibilityService : AccessibilityService() {
         return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
+    /** Doble toque: dos pulsaciones de 50 ms separadas ~100 ms en el mismo punto. */
+    fun performDoubleTap(xPercent: Float, yPercent: Float): Boolean {
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        if (width <= 0 || height <= 0) return false
+        val x = (xPercent.coerceIn(0f, 1f) * width)
+            .coerceIn(0f, (width - 1).toFloat())
+        val y = (yPercent.coerceIn(0f, 1f) * height)
+            .coerceIn(0f, (height - 1).toFloat())
+        val firstPath = Path().apply { moveTo(x, y) }
+        val secondPath = Path().apply { moveTo(x, y) }
+        val first = GestureDescription.StrokeDescription(firstPath, 0L, 50L)
+        val second = GestureDescription.StrokeDescription(secondPath, 150L, 50L)
+        val gesture = GestureDescription.Builder()
+            .addStroke(first)
+            .addStroke(second)
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
+    /** Pulsación mantenida (por defecto 800 ms) en el punto indicado. */
+    fun performLongPress(
+        xPercent: Float,
+        yPercent: Float,
+        durationMs: Int = 800
+    ): Boolean {
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        if (width <= 0 || height <= 0) return false
+        val x = (xPercent.coerceIn(0f, 1f) * width)
+            .coerceIn(0f, (width - 1).toFloat())
+        val y = (yPercent.coerceIn(0f, 1f) * height)
+            .coerceIn(0f, (height - 1).toFloat())
+        val safeDuration = durationMs.toLong().coerceIn(150L, 5000L)
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, safeDuration)
+        val gesture = GestureDescription.Builder()
+            .addStroke(stroke)
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     // ------------------------------------------------------------ WhatsApp
 
     private fun launchWhatsApp(): String? {
@@ -216,6 +260,22 @@ class AsistVozAccessibilityService : AccessibilityService() {
             return service.performTap(xPercent, yPercent)
         }
 
+        /** Ejecuta un doble toque sintético si el servicio está conectado. */
+        fun performDoubleTapIfConnected(xPercent: Float, yPercent: Float): Boolean {
+            val service = instance ?: return false
+            return service.performDoubleTap(xPercent, yPercent)
+        }
+
+        /** Ejecuta una pulsación mantenida si el servicio está conectado. */
+        fun performLongPressIfConnected(
+            xPercent: Float,
+            yPercent: Float,
+            durationMs: Int
+        ): Boolean {
+            val service = instance ?: return false
+            return service.performLongPress(xPercent, yPercent, durationMs)
+        }
+
         /**
          * Desliza el dedo verticalmente desde el 75 % hasta el 25 % de la
          * altura de la pantalla, en el centro horizontal, durante ~300 ms.
@@ -228,6 +288,29 @@ class AsistVozAccessibilityService : AccessibilityService() {
                 val centerX = metrics.widthPixels / 2f
                 val startY = metrics.heightPixels * 0.75f
                 val endY = metrics.heightPixels * 0.25f
+                val path = Path().apply {
+                    moveTo(centerX, startY)
+                    lineTo(centerX, endY)
+                }
+                val stroke = GestureDescription.StrokeDescription(path, 0L, 300L)
+                val gesture = GestureDescription.Builder()
+                    .addStroke(stroke)
+                    .build()
+                service.dispatchGesture(gesture, null, null)
+            }.getOrDefault(false)
+        }
+
+        /**
+         * Desliza el dedo verticalmente desde el 25 % hasta el 75 % de la
+         * altura de la pantalla, en el centro horizontal, durante ~300 ms.
+         */
+        fun performSwipeUpIfConnected(): Boolean {
+            val service = instance ?: return false
+            return runCatching {
+                val metrics = service.resources.displayMetrics
+                val centerX = metrics.widthPixels / 2f
+                val startY = metrics.heightPixels * 0.25f
+                val endY = metrics.heightPixels * 0.75f
                 val path = Path().apply {
                     moveTo(centerX, startY)
                     lineTo(centerX, endY)

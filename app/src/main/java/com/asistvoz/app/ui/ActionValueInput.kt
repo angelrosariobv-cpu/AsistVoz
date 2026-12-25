@@ -157,7 +157,11 @@ internal fun ActionValueInput(
         }
     }
 
-    // ---------- Selector visual de punto (CLICK_PANTALLA) ----------
+    // ---------- Selector visual de punto (CLICK / DOBLE_CLICK / CLICK_MANTENIDO) ----------
+    val isPointAction = action == ActionType.CLICK_PANTALLA ||
+        action == ActionType.DOBLE_CLICK_PANTALLA ||
+        action == ActionType.CLICK_MANTENIDO
+    val isHoldAction = action == ActionType.CLICK_MANTENIDO
     var pointXText by remember(action) {
         mutableStateOf(
             ScreenPoint.parse(value)
@@ -170,6 +174,15 @@ internal fun ActionValueInput(
             ScreenPoint.parse(value)
                 ?.let { percentInputFromFraction(it.yPercent) }
                 .orEmpty()
+        )
+    }
+    var holdDurationText by remember(action) {
+        mutableStateOf(
+            if (action == ActionType.CLICK_MANTENIDO) {
+                ScreenPoint.parseHoldDurationMs(value).toString()
+            } else {
+                ""
+            }
         )
     }
     var pointError by remember(action) { mutableStateOf<String?>(null) }
@@ -235,13 +248,23 @@ internal fun ActionValueInput(
     val pickedPoint by ScreenPointPickerState.picked.collectAsStateWithLifecycle()
     LaunchedEffect(pickedPoint, action) {
         val picked = pickedPoint ?: return@LaunchedEffect
-        if (action == ActionType.CLICK_PANTALLA && picked.requestId == activePointRequestId) {
+        if (isPointAction && picked.requestId == activePointRequestId) {
             val parsed = ScreenPoint.parse(picked.value)
             if (parsed != null) {
                 pointXText = percentInputFromFraction(parsed.xPercent)
                 pointYText = percentInputFromFraction(parsed.yPercent)
                 pointError = null
-                onValueChange(parsed.format())
+                onValueChange(
+                    if (isHoldAction) {
+                        ScreenPoint.formatWithDuration(
+                            parsed.xPercent,
+                            parsed.yPercent,
+                            parseHoldDurationInput(holdDurationText)
+                        )
+                    } else {
+                        parsed.format()
+                    }
+                )
             }
             activePointRequestId = null
             ScreenPointPickerState.consume()
@@ -249,7 +272,7 @@ internal fun ActionValueInput(
     }
 
     LaunchedEffect(value, action) {
-        if (action != ActionType.CLICK_PANTALLA) return@LaunchedEffect
+        if (!isPointAction) return@LaunchedEffect
         val parsed = ScreenPoint.parse(value) ?: return@LaunchedEffect
         if (parsePercentInput(pointXText) != parsed.xPercent ||
             parsePercentInput(pointYText) != parsed.yPercent
@@ -266,8 +289,32 @@ internal fun ActionValueInput(
         val x = parsePercentInput(pointXText)
         val y = parsePercentInput(pointYText)
         onValueChange(
-            if (x != null && y != null) ScreenPoint.format(x, y) else ""
+            when {
+                x == null || y == null -> ""
+                isHoldAction -> ScreenPoint.formatWithDuration(
+                    x,
+                    y,
+                    parseHoldDurationInput(holdDurationText)
+                )
+                else -> ScreenPoint.format(x, y)
+            }
         )
+    }
+
+    fun updateHoldDuration(newDuration: String) {
+        holdDurationText = filterDurationInput(newDuration)
+        pointError = null
+        val x = parsePercentInput(pointXText)
+        val y = parsePercentInput(pointYText)
+        if (x != null && y != null) {
+            onValueChange(
+                ScreenPoint.formatWithDuration(
+                    x,
+                    y,
+                    parseHoldDurationInput(holdDurationText)
+                )
+            )
+        }
     }
 
     Column(
@@ -291,7 +338,8 @@ internal fun ActionValueInput(
             ActionType.BLOQUEAR_PANTALLA,
             ActionType.MENU_APAGADO,
             ActionType.CAPTURA_PANTALLA,
-            ActionType.DESLIZAR_ABAJO -> {
+            ActionType.DESLIZAR_ABAJO,
+            ActionType.DESLIZAR_ARRIBA -> {
                 Text(
                     text = "Requiere el servicio de accesibilidad de AsistVoz (acciones globales y gestos). Si aún no está activo, la app te llevará a los ajustes de Accesibilidad.",
                     style = MaterialTheme.typography.bodySmall,
@@ -329,9 +377,18 @@ internal fun ActionValueInput(
                 )
             }
 
-            ActionType.CLICK_PANTALLA -> {
+            ActionType.CLICK_PANTALLA,
+            ActionType.DOBLE_CLICK_PANTALLA,
+            ActionType.CLICK_MANTENIDO -> {
                 Text(
-                    text = "Toca un punto exacto de la pantalla (por ejemplo, el botón de reproducir). Requiere el servicio de accesibilidad de AsistVoz al ejecutar el comando.",
+                    text = when (action) {
+                        ActionType.DOBLE_CLICK_PANTALLA ->
+                            "Toca dos veces un punto exacto de la pantalla (por ejemplo, para dar me gusta). Requiere el servicio de accesibilidad de AsistVoz al ejecutar el comando."
+                        ActionType.CLICK_MANTENIDO ->
+                            "Mantiene pulsado un punto exacto de la pantalla (por ejemplo, para abrir una vista previa o menú). Requiere el servicio de accesibilidad de AsistVoz al ejecutar el comando."
+                        else ->
+                            "Toca un punto exacto de la pantalla (por ejemplo, el botón de reproducir). Requiere el servicio de accesibilidad de AsistVoz al ejecutar el comando."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -382,6 +439,23 @@ internal fun ActionValueInput(
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal
+                        )
+                    )
+                }
+                if (isHoldAction) {
+                    OutlinedTextField(
+                        value = holdDurationText,
+                        onValueChange = { updateHoldDuration(it) },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Duración del click mantenido (ms)") },
+                        placeholder = { Text("800") },
+                        supportingText = {
+                            Text("Entre 150 y 5000 ms. Por defecto 800 ms.")
+                        },
+                        isError = error != null || pointError != null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number
                         )
                     )
                 }
@@ -861,6 +935,13 @@ private fun parsePercentInput(raw: String): Float? {
 
 private fun filterPercentInput(raw: String): String =
     raw.replace(PERCENT_INPUT_INVALID, "").take(6)
+
+private fun filterDurationInput(raw: String): String =
+    raw.filter { it.isDigit() }.take(4)
+
+private fun parseHoldDurationInput(raw: String): Int =
+    (raw.trim().toIntOrNull() ?: ScreenPoint.DEFAULT_HOLD_MS)
+        .coerceIn(ScreenPoint.MIN_HOLD_MS, ScreenPoint.MAX_HOLD_MS)
 
 /**
  * Lanza el overlay selector y minimiza la tarea para que quede visible la

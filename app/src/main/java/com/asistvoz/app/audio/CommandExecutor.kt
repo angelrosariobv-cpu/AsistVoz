@@ -34,9 +34,11 @@ import com.asistvoz.app.data.VoiceCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -60,10 +62,16 @@ class CommandExecutor(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val macroScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    // Solo se accede desde el hilo principal.
+    // Solo se accede desde el hilo principal (excepto la cancelación, segura entre hilos).
     private var currentPlayer: MediaPlayer? = null
+    private val repeatLock = Any()
+    private var repeatJob: Job? = null
+    private var repeatGeneration = 0L
 
     fun execute(command: VoiceCommand): String {
+        if (command.hasRepeat) {
+            return startRepeating(command)
+        }
         if (command.action == ActionType.MACRO) {
             return executeMacro(command.value)
         }
@@ -117,7 +125,10 @@ class CommandExecutor(context: Context) {
                 ActionType.MENU_APAGADO -> openPowerMenu()
                 ActionType.CAPTURA_PANTALLA -> captureScreen()
                 ActionType.DESLIZAR_ABAJO -> swipeDown()
+                ActionType.DESLIZAR_ARRIBA -> swipeUp()
                 ActionType.CLICK_PANTALLA -> tapScreen(value)
+                ActionType.DOBLE_CLICK_PANTALLA -> doubleTapScreen(value)
+                ActionType.CLICK_MANTENIDO -> longPressScreen(value)
                 ActionType.MACRO -> "No se puede ejecutar una secuencia dentro de otra secuencia."
             }
         } catch (e: SecurityException) {
@@ -146,22 +157,8 @@ class CommandExecutor(context: Context) {
         }
         macroScope.launch {
             try {
-                for ((index, step) in steps.withIndex()) {
-                    val result = if (step.actionType == ActionType.BUSCAR_GRUPO_WHATSAPP.name) {
-                        // Espera a que termine la búsqueda del grupo antes de
-                        // continuar con la pausa configurada del siguiente paso.
-                        executeWhatsAppGroupSearchAndWait(step.value)
-                    } else {
-                        executeSingleAction(step.actionType, step.value)
-                    }
-                    VoiceStateStore.setActionFeedback(
-                        "Secuencia ${index + 1}/${steps.size}: $result"
-                    )
-                    if (index < steps.lastIndex) {
-                        delay(step.delayMs.coerceAtLeast(0L))
-                    }
-                }
-                VoiceStateStore.setActionFeedback("Secuencia completada (${steps.size} pasos).")
+                val summary = runMacroSequence(steps)
+                VoiceStateStore.setActionFeedback(summary)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -172,6 +169,141 @@ class CommandExecutor(context: Context) {
             }
         }
         return "Ejecutando secuencia de ${steps.size} pasos…"
+    }
+
+    private suspend fun runMacroSequence(steps: List<MacroStep>): String {
+        for ((index, step) in steps.withIndex()) {
+            val result = executeMacroStep(step)
+            VoiceStateStore.setActionFeedback(
+                "Secuencia ${index + 1}/${steps.size}: $result"
+            )
+            if (index < steps.lastIndex) {
+                delay(step.delayMs.coerceAtLeast(0L))
+            }
+        }
+        return "Secuencia completada (${steps.size} pasos)."
+    }
+
+    private suspend fun executeMacroStep(step: MacroStep): String {
+        return if (step.actionType == ActionType.BUSCAR_GRUPO_WHATSAPP.name) {
+            executeWhatsAppGroupSearchAndWait(step.value)
+        } else {
+            executeSingleAction(step.actionType, step.value)
+        }
+    }
+
+    // ------------------------------------------------------------ Bucle / repetición
+
+    /**
+     * Ejecuta la acción cada [VoiceCommand.repeatIntervalSeconds] segundos
+     * hasta completar [VoiceCommand.repeatDurationSeconds] segundos. Se puede
+     * cancelar al instante con [stopRepeating] (banner, burbuja flotante).
+     */
+    private fun startRepeating(command: VoiceCommand): String {
+        val durationSeconds = command.repeatDurationSeconds.coerceAtLeast(1)
+        val intervalSeconds = command.repeatIntervalSeconds.coerceAtLeast(1)
+        val durationMs = durationSeconds * 1000L
+        val intervalMs = intervalSeconds * 1000L
+
+        val generation: Long
+        synchronized(repeatLock) {
+            repeatGeneration += 1
+            generation = repeatGeneration
+            val oldJob = repeatJob
+            repeatJob = null
+            oldJob?.cancel()
+        }
+        VoiceStateStore.setRepeating(true)
+
+        val job = macroScope.launch {
+            var count = 0
+            try {
+                val start = SystemClock.elapsedRealtime()
+                while (isActive) {
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    if (count > 0 && elapsed >= durationMs) break
+                    val result = executeActionForLoop(command)
+                    count++
+                    VoiceStateStore.setActionFeedback("Bucle $count: $result")
+                    val elapsedAfter = SystemClock.elapsedRealtime() - start
+                    if (elapsedAfter >= durationMs) break
+                    delay(minOf(intervalMs, durationMs - elapsedAfter))
+                }
+                if (isCurrentRepeat(generation)) {
+                    VoiceStateStore.setActionFeedback(
+                        "Bucle finalizado: $count repeticiones ($durationSeconds s)."
+                    )
+                }
+            } catch (e: CancellationException) {
+                if (isCurrentRepeat(generation)) {
+                    VoiceStateStore.setActionFeedback("Bucle detenido.")
+                }
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "El bucle se detuvo por un error."
+                if (isCurrentRepeat(generation)) {
+                    showToast(message)
+                    VoiceStateStore.setActionFeedback(message)
+                }
+            } finally {
+                synchronized(repeatLock) {
+                    if (repeatGeneration == generation) {
+                        repeatJob = null
+                        VoiceStateStore.setRepeating(false)
+                    }
+                }
+            }
+        }
+        synchronized(repeatLock) {
+            if (repeatGeneration == generation) {
+                repeatJob = job
+            } else {
+                job.cancel()
+            }
+        }
+        return "Bucle iniciado: cada $intervalSeconds s durante $durationSeconds s."
+    }
+
+    private fun isCurrentRepeat(generation: Long): Boolean = synchronized(repeatLock) {
+        repeatGeneration == generation
+    }
+
+    private suspend fun executeActionForLoop(command: VoiceCommand): String {
+        return when (command.action) {
+            ActionType.MACRO -> {
+                val steps = MacroStep.parseList(command.value)
+                if (steps.isEmpty()) {
+                    "La secuencia no tiene pasos configurados."
+                } else {
+                    runMacroSequence(steps)
+                }
+            }
+            ActionType.BUSCAR_GRUPO_WHATSAPP -> executeWhatsAppGroupSearchAndWait(command.value)
+            else -> executeSingleAction(command.action.name, command.value)
+        }
+    }
+
+    /** Detiene el bucle activo al instante. Devuelve true si había uno corriendo. */
+    fun stopRepeating(showFeedback: Boolean = true): Boolean {
+        val job: Job?
+        synchronized(repeatLock) {
+            repeatGeneration += 1
+            job = repeatJob
+            repeatJob = null
+        }
+        val wasActive = job != null && job.isActive
+        job?.cancel()
+        VoiceStateStore.setRepeating(false)
+        if (showFeedback) {
+            if (wasActive) {
+                showToast("Bucle detenido.")
+                VoiceStateStore.setActionFeedback("Bucle detenido.")
+            } else {
+                VoiceStateStore.setActionFeedback("No hay ningún bucle activo.")
+            }
+        }
+        return wasActive
     }
 
     // ------------------------------------------------------------ Linterna
@@ -612,6 +744,20 @@ class CommandExecutor(context: Context) {
         return "Deslizando pantalla hacia abajo…"
     }
 
+    private fun swipeUp(): String {
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("deslizar la pantalla hacia arriba")
+            return "Activa el servicio de accesibilidad de AsistVoz para deslizar la pantalla."
+        }
+        val dispatched = AsistVozAccessibilityService.performSwipeUpIfConnected()
+        if (!dispatched) {
+            val message = "No se pudo deslizar la pantalla hacia arriba. Revisa el servicio de accesibilidad de AsistVoz."
+            showToast(message)
+            return message
+        }
+        return "Deslizando pantalla hacia arriba…"
+    }
+
     /**
      * Toca un punto exacto de la pantalla en coordenadas relativas x%,y%
      * (0.0–1.0) mediante un gesto de accesibilidad de 50 ms.
@@ -640,6 +786,62 @@ class CommandExecutor(context: Context) {
         val xLabel = (point.xPercent * 100f).roundToInt()
         val yLabel = (point.yPercent * 100f).roundToInt()
         return "Clic en pantalla ($xLabel %, $yLabel %)…"
+    }
+
+    private fun doubleTapScreen(rawValue: String): String {
+        val point = ScreenPoint.parse(rawValue)
+        if (point == null) {
+            val message =
+                "El comando de doble clic no tiene coordenadas válidas (formato 0.50,0.85)."
+            showToast(message)
+            return message
+        }
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("hacer doble clic en pantalla")
+            return "Activa el servicio de accesibilidad de AsistVoz para hacer doble clic en pantalla."
+        }
+        val dispatched = AsistVozAccessibilityService.performDoubleTapIfConnected(
+            point.xPercent,
+            point.yPercent
+        )
+        if (!dispatched) {
+            val message =
+                "No se pudo hacer doble clic en pantalla. Revisa el servicio de accesibilidad de AsistVoz."
+            showToast(message)
+            return message
+        }
+        val xLabel = (point.xPercent * 100f).roundToInt()
+        val yLabel = (point.yPercent * 100f).roundToInt()
+        return "Doble clic en pantalla ($xLabel %, $yLabel %)…"
+    }
+
+    private fun longPressScreen(rawValue: String): String {
+        val point = ScreenPoint.parse(rawValue)
+        if (point == null) {
+            val message =
+                "El comando de click mantenido no tiene coordenadas válidas (formato 0.50,0.85)."
+            showToast(message)
+            return message
+        }
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("mantener pulsada la pantalla")
+            return "Activa el servicio de accesibilidad de AsistVoz para mantener pulsada la pantalla."
+        }
+        val holdMs = ScreenPoint.parseHoldDurationMs(rawValue)
+        val dispatched = AsistVozAccessibilityService.performLongPressIfConnected(
+            point.xPercent,
+            point.yPercent,
+            holdMs
+        )
+        if (!dispatched) {
+            val message =
+                "No se pudo mantener pulsada la pantalla. Revisa el servicio de accesibilidad de AsistVoz."
+            showToast(message)
+            return message
+        }
+        val xLabel = (point.xPercent * 100f).roundToInt()
+        val yLabel = (point.yPercent * 100f).roundToInt()
+        return "Click mantenido en pantalla ($xLabel %, $yLabel %, $holdMs ms)…"
     }
 
     /**
@@ -750,8 +952,9 @@ class CommandExecutor(context: Context) {
         }
     }
 
-    /** Libera el reproductor y cancela macros en curso al destruirse el servicio. */
+    /** Libera el reproductor y cancela macros/bucles en curso. */
     fun release() {
+        stopRepeating(showFeedback = false)
         macroScope.cancel()
         mainHandler.post { stopCurrentPlayer() }
     }

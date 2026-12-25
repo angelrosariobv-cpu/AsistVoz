@@ -1,6 +1,7 @@
 package com.asistvoz.app.ui
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,12 +93,47 @@ fun CommandEditorDialog(
     var phrasesError by remember(command?.id) { mutableStateOf<String?>(null) }
     var valueError by remember(command?.id) { mutableStateOf<String?>(null) }
     var actionMenuExpanded by remember { mutableStateOf(false) }
+    var showInPanel by remember(command?.id) {
+        mutableStateOf(command?.mostrarEnPanel ?: true)
+    }
+    var repeatEnabled by remember(command?.id) {
+        mutableStateOf(command?.hasRepeat ?: false)
+    }
+    var repeatDurationText by remember(command?.id) {
+        mutableStateOf(
+            command?.repeatDurationSeconds?.takeIf { it > 0 }?.toString() ?: "60"
+        )
+    }
+    var repeatIntervalText by remember(command?.id) {
+        mutableStateOf(
+            command?.repeatIntervalSeconds?.takeIf { it > 0 }?.toString() ?: "5"
+        )
+    }
+    var repeatError by remember(command?.id) { mutableStateOf<String?>(null) }
 
     fun trySave() {
         val normalizedPhrases = TextNormalizer.normalizePhrases(phrasesText)
         if (normalizedPhrases.isEmpty()) {
             phrasesError = "Escribe al menos una frase para activar el comando."
             return
+        }
+
+        var repeatDurationSeconds = 0
+        var repeatIntervalSeconds = 0
+        if (repeatEnabled) {
+            val duration = repeatDurationText.trim().toIntOrNull()
+            if (duration == null || duration <= 0) {
+                repeatError = "Escribe una duración total válida en segundos (por ejemplo 60)."
+                return
+            }
+            val interval = repeatIntervalText.trim().toIntOrNull()
+            if (interval == null || interval <= 0) {
+                repeatError = "Escribe un intervalo válido en segundos (por ejemplo 5)."
+                return
+            }
+            repeatError = null
+            repeatDurationSeconds = duration.coerceAtMost(24 * 3600)
+            repeatIntervalSeconds = interval.coerceAtMost(24 * 3600)
         }
 
         val finalValue: String = when (action) {
@@ -113,7 +150,8 @@ fun CommandEditorDialog(
             ActionType.MUSICA_PLAY_PAUSA,
             ActionType.MUSICA_SIGUIENTE,
             ActionType.CAPTURA_PANTALLA,
-            ActionType.DESLIZAR_ABAJO -> ""
+            ActionType.DESLIZAR_ABAJO,
+            ActionType.DESLIZAR_ARRIBA -> ""
 
             ActionType.LLAMAR_CONTACTO,
             ActionType.ABRIR_CHAT_WHATSAPP -> {
@@ -169,7 +207,7 @@ fun CommandEditorDialog(
                 normalized
             }
 
-            ActionType.CLICK_PANTALLA -> {
+            ActionType.CLICK_PANTALLA, ActionType.DOBLE_CLICK_PANTALLA -> {
                 val point = ScreenPoint.parse(value)
                 if (point == null) {
                     valueError =
@@ -177,6 +215,20 @@ fun CommandEditorDialog(
                     return
                 }
                 point.format()
+            }
+
+            ActionType.CLICK_MANTENIDO -> {
+                val point = ScreenPoint.parse(value)
+                if (point == null) {
+                    valueError =
+                        "Elige un punto en pantalla o escribe X e Y entre 0 y 100."
+                    return
+                }
+                ScreenPoint.formatWithDuration(
+                    point.xPercent,
+                    point.yPercent,
+                    ScreenPoint.parseHoldDurationMs(value)
+                )
             }
 
             ActionType.REPRODUCIR_AUDIO -> {
@@ -241,7 +293,10 @@ fun CommandEditorDialog(
             id = command?.id ?: UUID.randomUUID().toString(),
             phrases = normalizedPhrases,
             action = action,
-            value = finalValue
+            value = finalValue,
+            mostrarEnPanel = showInPanel,
+            repeatDurationSeconds = repeatDurationSeconds,
+            repeatIntervalSeconds = repeatIntervalSeconds
         )
         onSave(saved)
         when (action) {
@@ -459,6 +514,68 @@ fun CommandEditorDialog(
                             error = valueError
                         )
                     }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (showInPanel) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            }
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mostrar en el panel",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "Aparecerá como botón táctil en la pestaña Panel.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Switch(
+                                checked = showInPanel,
+                                onCheckedChange = { showInPanel = it }
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    RepeatActionSection(
+                        enabled = repeatEnabled,
+                        durationText = repeatDurationText,
+                        intervalText = repeatIntervalText,
+                        error = repeatError,
+                        onEnabledChange = {
+                            repeatEnabled = it
+                            if (!it) repeatError = null
+                        },
+                        onDurationChange = {
+                            repeatDurationText = filterRepeatSecondsInput(it)
+                            repeatError = null
+                        },
+                        onIntervalChange = {
+                            repeatIntervalText = filterRepeatSecondsInput(it)
+                            repeatError = null
+                        }
+                    )
 
                     Spacer(Modifier.height(22.dp))
 

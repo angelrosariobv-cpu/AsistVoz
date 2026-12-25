@@ -1,8 +1,11 @@
 package com.asistvoz.app.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +27,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -32,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
@@ -40,6 +48,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -102,7 +111,8 @@ import org.json.JSONArray
 
 private enum class MainSection {
     COMMANDS,
-    DICTIONARY
+    DICTIONARY,
+    PANEL
 }
 
 private data class ListeningVisual(
@@ -134,6 +144,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
     val wakeWord by viewModel.wakeWord.collectAsStateWithLifecycle()
+    val floatingBubbleEnabled by viewModel.floatingBubbleEnabled.collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -188,6 +199,19 @@ fun MainScreen(viewModel: MainViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.prepareImportBackup(uri)
+    }
+
+    // Permiso «Mostrar sobre otras aplicaciones» para la burbuja flotante.
+    val floatingBubblePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) {
+            viewModel.setFloatingBubbleEnabled(true)
+        } else {
+            viewModel.showMessage(
+                "Sin permiso «Mostrar sobre otras aplicaciones» no se puede mostrar la burbuja."
+            )
+        }
     }
 
     LaunchedEffect(viewModel) {
@@ -355,35 +379,99 @@ fun MainScreen(viewModel: MainViewModel) {
         containerColor = colors.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    if (section == MainSection.COMMANDS) {
-                        ScreenPointPickerState.consume()
-                        editingCommand = null
-                        showEditor = true
-                    } else {
-                        openNewSlang()
-                    }
-                },
-                modifier = Modifier.neonGlow(
-                    cornerRadius = 16.dp,
-                    glowRadius = 22.dp,
-                    alpha = 0.65f
-                ),
-                containerColor = colors.primary,
-                contentColor = colors.onPrimary
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = if (section == MainSection.COMMANDS) {
-                        "Añadir comando"
-                    } else {
-                        "Añadir entrada de jerga"
-                    }
-                )
+            if (section != MainSection.PANEL) {
+                FloatingActionButton(
+                    onClick = {
+                        if (section == MainSection.COMMANDS) {
+                            ScreenPointPickerState.consume()
+                            editingCommand = null
+                            showEditor = true
+                        } else {
+                            openNewSlang()
+                        }
+                    },
+                    modifier = Modifier.neonGlow(
+                        cornerRadius = 16.dp,
+                        glowRadius = 22.dp,
+                        alpha = 0.65f
+                    ),
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = if (section == MainSection.COMMANDS) {
+                            "Añadir comando"
+                        } else {
+                            "Añadir entrada de jerga"
+                        }
+                    )
+                }
             }
         }
     ) { innerPadding ->
+        if (section == MainSection.PANEL) {
+            val panelCommands = commands.filter { it.mostrarEnPanel }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 112.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Header(
+                        versionName = BuildConfig.VERSION_NAME,
+                        onExportBackup = {
+                            exportBackupLauncher.launch(BackupRepository.DEFAULT_FILE_NAME)
+                        },
+                        onImportBackup = {
+                            importBackupLauncher.launch(arrayOf("application/json"))
+                        }
+                    )
+                }
+
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    SectionSwitcher(
+                        selected = section,
+                        onSelect = { section = it }
+                    )
+                }
+
+                if (voice.isRepeating) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        LoopStopBanner(onStop = { viewModel.stopLoop() })
+                    }
+                }
+
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PanelHeader(count = panelCommands.size)
+                }
+
+                if (panelCommands.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        EmptyPanelCard()
+                    }
+                } else {
+                    gridItems(items = panelCommands, key = { it.id }) { command ->
+                        PanelCommandButton(
+                            command = command,
+                            onClick = { viewModel.runCommand(command) }
+                        )
+                    }
+                }
+
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    FooterCard(
+                        versionName = BuildConfig.VERSION_NAME,
+                        isChecking = updateState.isChecking,
+                        onCheckUpdate = { viewModel.checkForUpdates(manual = true) }
+                    )
+                }
+            }
+        } else {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -408,6 +496,12 @@ fun MainScreen(viewModel: MainViewModel) {
                     selected = section,
                     onSelect = { section = it }
                 )
+            }
+
+            if (voice.isRepeating) {
+                item {
+                    LoopStopBanner(onStop = { viewModel.stopLoop() })
+                }
             }
 
             if (section == MainSection.COMMANDS) {
@@ -486,6 +580,30 @@ fun MainScreen(viewModel: MainViewModel) {
                     )
                 }
 
+                item {
+                    FloatingBubbleCard(
+                        enabled = floatingBubbleEnabled,
+                        onToggle = { enabled ->
+                            if (!enabled) {
+                                viewModel.setFloatingBubbleEnabled(false)
+                            } else if (Settings.canDrawOverlays(context)) {
+                                viewModel.setFloatingBubbleEnabled(true)
+                            } else {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { floatingBubblePermissionLauncher.launch(intent) }
+                                    .onFailure {
+                                        viewModel.showMessage(
+                                            "No se pudieron abrir los ajustes de «Mostrar sobre otras aplicaciones»."
+                                        )
+                                    }
+                            }
+                        }
+                    )
+                }
+
                 if (!ignoringBattery) {
                     item {
                         BatteryOptimizationCard(onOptimize = { viewModel.requestIgnoreBatteryOptimizations() })
@@ -511,6 +629,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         CommandCard(
                             command = command,
                             slangEntries = slangEntries,
+                            onTest = { viewModel.runCommand(command) },
                             onEdit = {
                                 ScreenPointPickerState.consume()
                                 editingCommand = command
@@ -551,6 +670,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     onCheckUpdate = { viewModel.checkForUpdates(manual = true) }
                 )
             }
+        }
         }
     }
 
@@ -1551,6 +1671,7 @@ private fun EmptyCommandsCard() {
 private fun CommandCard(
     command: VoiceCommand,
     slangEntries: List<SlangEntry>,
+    onTest: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1633,6 +1754,15 @@ private fun CommandCard(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                TextButton(onClick = onTest) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Probar")
+                }
                 TextButton(onClick = onEdit) {
                     Icon(
                         imageVector = Icons.Default.Edit,
@@ -1764,6 +1894,13 @@ private fun SectionSwitcher(
                 modifier = Modifier.weight(1f),
                 onClick = { onSelect(MainSection.DICTIONARY) }
             )
+            SectionTab(
+                label = "Panel",
+                icon = Icons.Default.Apps,
+                selected = selected == MainSection.PANEL,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(MainSection.PANEL) }
+            )
         }
     }
 }
@@ -1793,20 +1930,21 @@ private fun SectionTab(
         contentColor = foreground
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(17.dp)
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(5.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
             )
         }
     }
@@ -2018,6 +2156,247 @@ private fun DictionaryInfoCard() {
                 text = "La misma función (buildExpandedCommandMap) crea el mapa frase → comando para generar la gramática de Vosk y para buscar la acción exacta en onResult, tanto en modo gramática como en modo libre. Si una palabra de tus frases coincide con una entrada, se generan todas las variantes con TODOS sus alias apuntando al mismo comando. Al guardar cambios, la gramática se recarga en caliente.\n\nSin topes de alias ni de frases. Solo se ejecuta una coincidencia exacta de toda la frase; las oraciones largas que solo contienen una palabra de comando se ignoran.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun LoopStopBanner(onStop: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.primary.copy(alpha = 0.12f),
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.5.dp, colors.primary)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Bucle en ejecución",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Toca «Detener bucle» o la burbuja flotante para cancelarlo al instante.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Button(
+                onClick = onStop,
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Stop,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Detener bucle")
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingBubbleCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Mostrar burbuja flotante",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Burbuja verde neón arrastrable a los bordes: al tocarla silencia el audio temporalmente, limpia el búfer de Vosk y escucha 5 s. Si hay un bucle activo, lo detiene al instante.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+                if (enabled) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Activa · requiere «Mostrar sobre otras aplicaciones»",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Switch(
+                checked = enabled,
+                onCheckedChange = onToggle
+            )
+        }
+    }
+}
+
+@Composable
+private fun PanelHeader(count: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Panel de botones",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Toca un botón para ejecutar el comando o macro al instante, sin hablar. Activa o desactiva «Mostrar en el panel» al editar cada comando.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        ) {
+            Text(
+                text = count.toString(),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyPanelCard() {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Default.Apps,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "No hay botones en el panel",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Edita cualquier comando y activa «Mostrar en el panel» para añadirlo como botón táctil.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun PanelCommandButton(
+    command: VoiceCommand,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(22.dp)
+    val summary = remember(command, context) {
+        actionValueSummary(command) { packageName ->
+            resolveAppLabel(context, packageName)
+        }
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 150.dp)
+            .neonGlow(
+                cornerRadius = 22.dp,
+                glowRadius = 12.dp,
+                alpha = 0.28f
+            )
+            .clip(shape)
+            .clickable(role = Role.Button, onClick = onClick),
+        shape = shape,
+        color = colors.surfaceVariant,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.5.dp, colors.primary.copy(alpha = 0.85f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primary.copy(alpha = 0.14f)
+            ) {
+                Box(
+                    modifier = Modifier.size(42.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = actionIcon(command.action),
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Text(
+                text = actionTitle(command.action),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

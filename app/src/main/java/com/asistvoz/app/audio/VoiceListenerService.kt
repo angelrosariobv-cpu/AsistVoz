@@ -115,6 +115,10 @@ class VoiceListenerService : Service() {
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
 
+    // Volumen original de STREAM_MUSIC mientras dura el modo rápido (5 s).
+    private var savedMusicVolume: Int? = null
+    private val volumeLock = Any()
+
     // Throttle de actualizaciones parciales a la UI (~4 veces por segundo).
     private var lastPartialUiMs = 0L
     private var lastPartialUiText = ""
@@ -135,7 +139,7 @@ class VoiceListenerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        commandExecutor = CommandExecutor(applicationContext)
+        commandExecutor = CommandDispatcher.executor(applicationContext)
         worker = Executors.newSingleThreadScheduledExecutor { runnable ->
             // Hilo de procesamiento con prioridad ligeramente menor para no
             // competir con el scroll de otras apps ni con HyperOS.
@@ -237,6 +241,8 @@ class VoiceListenerService : Service() {
         stopRequested.set(true)
         sessionActive = false
         stopRevisionWatcher()
+        restoreMusicVolume()
+        VoiceStateStore.setPushToTalkActive(false)
         reportStoppedIfNeeded()
         val done = CountDownLatch(1)
         if (::worker.isInitialized && !worker.isShutdown) {
@@ -263,8 +269,11 @@ class VoiceListenerService : Service() {
         if (::worker.isInitialized) {
             runCatching { worker.shutdownNow() }
         }
+        restoreMusicVolume()
+        VoiceStateStore.setPushToTalkActive(false)
         isRunning = false
-        commandExecutor?.release()
+        // El CommandExecutor es compartido con el Panel/burbuja: no se libera
+        // al destruir el servicio de escucha.
         commandExecutor = null
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         super.onDestroy()
@@ -281,6 +290,8 @@ class VoiceListenerService : Service() {
         stopRequested.set(true)
         sessionActive = false
         stopRevisionWatcher()
+        restoreMusicVolume()
+        VoiceStateStore.setPushToTalkActive(false)
         runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
         stopSelf()
     }
@@ -702,6 +713,8 @@ class VoiceListenerService : Service() {
         val token = ++priorityGeneration
         priorityActive = true
         priorityUntilMs = SystemClock.elapsedRealtime() + PUSH_TO_TALK_DURATION_MS
+        muteMusicForPushToTalk()
+        VoiceStateStore.setPushToTalkActive(true)
         VoiceStateStore.setAliasMatch("")
         VoiceStateStore.setNoMatchMessage("")
         VoiceStateStore.setActionFeedback("Escuchando ahora: di tu comando directo (5 s)…")
@@ -724,6 +737,8 @@ class VoiceListenerService : Service() {
         priorityActive = false
         priorityUntilMs = 0L
         priorityGeneration += 1
+        restoreMusicVolume()
+        VoiceStateStore.setPushToTalkActive(false)
         vibrateShort()
         Log.d(
             LOG_TAG,
@@ -733,6 +748,44 @@ class VoiceListenerService : Service() {
             VoiceStateStore.setActionFeedback(
                 "Escucha rápida finalizada. Escucha continua normal reanudada."
             )
+        }
+    }
+
+    /** Guarda el volumen actual de STREAM_MUSIC y lo silencia durante el modo rápido. */
+    private fun muteMusicForPushToTalk() {
+        val manager = audioManager ?: return
+        synchronized(volumeLock) {
+            if (savedMusicVolume != null) return
+            runCatching {
+                val current = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                savedMusicVolume = current
+                manager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                Log.d(
+                    LOG_TAG,
+                    "Volumen STREAM_MUSIC silenciado temporalmente para escucha rápida (antes=$current)"
+                )
+            }.onFailure {
+                savedMusicVolume = null
+                Log.w(LOG_TAG, "No se pudo silenciar STREAM_MUSIC", it)
+            }
+        }
+    }
+
+    /** Restaura el volumen original de STREAM_MUSIC guardado al iniciar el modo rápido. */
+    private fun restoreMusicVolume() {
+        val manager = audioManager ?: return
+        val original: Int?
+        synchronized(volumeLock) {
+            original = savedMusicVolume
+            savedMusicVolume = null
+        }
+        if (original != null) {
+            runCatching {
+                manager.setStreamVolume(AudioManager.STREAM_MUSIC, original, 0)
+                Log.d(LOG_TAG, "Volumen STREAM_MUSIC restaurado a $original")
+            }.onFailure {
+                Log.w(LOG_TAG, "No se pudo restaurar el volumen de STREAM_MUSIC", it)
+            }
         }
     }
 
@@ -759,6 +812,11 @@ class VoiceListenerService : Service() {
     private fun failSession(t: Throwable) {
         Log.e(TAG, "Fallo en el reconocimiento de voz", t)
         releaseCurrentSpeech()
+        restoreMusicVolume()
+        priorityActive = false
+        priorityUntilMs = 0L
+        priorityGeneration += 1
+        VoiceStateStore.setPushToTalkActive(false)
         loadedModel?.let { model -> runCatching { model.close() } }
         loadedModel = null
         sessionActive = false

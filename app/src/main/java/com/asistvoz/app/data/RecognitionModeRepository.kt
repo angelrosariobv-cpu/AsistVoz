@@ -20,6 +20,7 @@ object RecognitionModeRepository {
     private const val KEY_IGNORE_MULTIMEDIA = "ignore_multimedia"
     private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     private const val KEY_WAKE_WORD = "wake_word"
+    private const val KEY_FLOATING_BUBBLE = "floating_bubble_enabled"
     const val DEFAULT_WAKE_WORD = "telefono"
 
     private fun prefs(context: Context) = context.applicationContext
@@ -81,5 +82,18 @@ object RecognitionModeRepository {
         GrammarRevision.bump(appContext)
         VoiceListenerService.notifyGrammarChanged(appContext)
         return normalized
+    }
+
+    /** Burbuja flotante verde neón (requiere SYSTEM_ALERT_WINDOW). */
+    fun isFloatingBubbleEnabled(context: Context): Boolean = prefs(context)
+        .getBoolean(KEY_FLOATING_BUBBLE, false)
+
+    fun setFloatingBubbleEnabled(context: Context, enabled: Boolean): Boolean {
+        // apply() actualiza en memoria al instante y escribe en disco en segundo plano.
+        prefs(context).edit()
+            .putBoolean(KEY_FLOATING_BUBBLE, enabled)
+            .apply()
+        // No afecta a la gramática de Vosk: solo al overlay táctil.
+        return enabled
     }
 }
