@@ -98,7 +98,7 @@
                 android:value="true" />
         </service>
 
-        <!-- Servicio de accesibilidad mínimo para bloqueo, menú de apagado, capturas y gestos -->
+        <!-- Servicio de accesibilidad para acciones globales, gestos, clic y búsqueda de grupos en WhatsApp -->
         <service
             android:name=".accessibility.AsistVozAccessibilityService"
             android:exported="true"

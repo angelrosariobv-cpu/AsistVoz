@@ -89,6 +89,7 @@ class CommandExecutor(context: Context) {
                 ActionType.LLAMAR_CONTACTO -> callNumber(value)
                 ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(value)
                 ActionType.MENSAJE_WHATSAPP -> openWhatsAppMessage(value)
+                ActionType.BUSCAR_GRUPO_WHATSAPP -> searchWhatsAppGroup(value)
                 ActionType.ABRIR_APP -> openApp(value)
                 ActionType.ABRIR_URL -> openUrl(value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(value)
@@ -146,7 +147,13 @@ class CommandExecutor(context: Context) {
         macroScope.launch {
             try {
                 for ((index, step) in steps.withIndex()) {
-                    val result = executeSingleAction(step.actionType, step.value)
+                    val result = if (step.actionType == ActionType.BUSCAR_GRUPO_WHATSAPP.name) {
+                        // Espera a que termine la búsqueda del grupo antes de
+                        // continuar con la pausa configurada del siguiente paso.
+                        executeWhatsAppGroupSearchAndWait(step.value)
+                    } else {
+                        executeSingleAction(step.actionType, step.value)
+                    }
                     VoiceStateStore.setActionFeedback(
                         "Secuencia ${index + 1}/${steps.size}: $result"
                     )
@@ -393,9 +400,13 @@ class CommandExecutor(context: Context) {
     private fun searchMusic(rawQuery: String): String {
         val query = rawQuery.trim()
         if (query.isEmpty()) {
-            val message = "La búsqueda de música necesita una canción o playlist."
+            val message = "La búsqueda de música necesita una canción, playlist o enlace."
             showToast(message)
             return message
+        }
+        if (UrlHelper.looksLikeUrl(query)) {
+            // Enlace directo (por ejemplo https://music.youtube.com/...): se abre tal cual.
+            return openUrl(query)
         }
         val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(SearchManager.QUERY, query)
@@ -631,6 +642,81 @@ class CommandExecutor(context: Context) {
         return "Clic en pantalla ($xLabel %, $yLabel %)…"
     }
 
+    /**
+     * Busca un grupo en WhatsApp por su nombre exacto usando accesibilidad:
+     * abre WhatsApp, espera ~1 s, pulsa el botón de búsqueda, escribe el
+     * nombre con ACTION_SET_TEXT, espera ~700 ms y toca el primer resultado
+     * cuyo texto coincida. Se ejecuta en segundo plano para no bloquear Vosk.
+     */
+    private fun searchWhatsAppGroup(rawValue: String): String {
+        val groupName = rawValue.trim()
+        if (groupName.isEmpty()) {
+            val message =
+                "El comando de grupo de WhatsApp no tiene un nombre de grupo configurado."
+            showToast(message)
+            return message
+        }
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("buscar un grupo en WhatsApp")
+            return "Activa el servicio de accesibilidad de AsistVoz para buscar grupos en WhatsApp."
+        }
+        val openError = AsistVozAccessibilityService.openWhatsAppForGroupSearch()
+        if (openError != null) {
+            showToast(openError)
+            return openError
+        }
+        macroScope.launch {
+            val result = runWhatsAppGroupSearchFlow(groupName)
+            VoiceStateStore.setActionFeedback(result)
+        }
+        return "Buscando grupo «$groupName» en WhatsApp…"
+    }
+
+    /** Variante suspensible para MACRO: espera el resultado antes del siguiente paso. */
+    private suspend fun executeWhatsAppGroupSearchAndWait(rawValue: String): String {
+        val groupName = rawValue.trim()
+        if (groupName.isEmpty()) {
+            val message =
+                "El comando de grupo de WhatsApp no tiene un nombre de grupo configurado."
+            showToast(message)
+            return message
+        }
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("buscar un grupo en WhatsApp")
+            return "Activa el servicio de accesibilidad de AsistVoz para buscar grupos en WhatsApp."
+        }
+        val openError = AsistVozAccessibilityService.openWhatsAppForGroupSearch()
+        if (openError != null) {
+            showToast(openError)
+            return openError
+        }
+        return runWhatsAppGroupSearchFlow(groupName)
+    }
+
+    private suspend fun runWhatsAppGroupSearchFlow(groupName: String): String {
+        return try {
+            delay(WHATSAPP_OPEN_DELAY_MS)
+            AsistVozAccessibilityService.findAndClickSearchButton()
+                ?.let { return reportGroupSearchError(it) }
+            AsistVozAccessibilityService.setGroupSearchText(groupName)
+                ?.let { return reportGroupSearchError(it) }
+            delay(WHATSAPP_RESULTS_DELAY_MS)
+            AsistVozAccessibilityService.clickFirstGroupResult(groupName)
+                ?.let { return reportGroupSearchError(it) }
+            "Grupo abierto en WhatsApp: $groupName."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
+            reportGroupSearchError("No se pudo buscar el grupo en WhatsApp: $detail.")
+        }
+    }
+
+    private fun reportGroupSearchError(message: String): String {
+        showToast(message)
+        return message
+    }
+
     private fun performAccessibilityGlobalAction(
         action: Int,
         purpose: String,
@@ -674,6 +760,8 @@ class CommandExecutor(context: Context) {
         private const val WHATSAPP_PACKAGE = "com.whatsapp"
         private const val PANAMA_COUNTRY_CODE = "507"
         private const val WHATSAPP_LOCAL_DIGITS = 8
+        private const val WHATSAPP_OPEN_DELAY_MS = 1000L
+        private const val WHATSAPP_RESULTS_DELAY_MS = 700L
         private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
     }
 }

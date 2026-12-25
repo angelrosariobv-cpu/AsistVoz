@@ -1,5 +1,6 @@
 package com.asistvoz.app.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
@@ -7,6 +8,7 @@ import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
@@ -48,7 +50,8 @@ internal enum class ActionCategory(val label: String) {
 internal fun actionCategory(action: ActionType): ActionCategory = when (action) {
     ActionType.LLAMAR_CONTACTO,
     ActionType.ABRIR_CHAT_WHATSAPP,
-    ActionType.MENSAJE_WHATSAPP -> ActionCategory.LLAMADAS
+    ActionType.MENSAJE_WHATSAPP,
+    ActionType.BUSCAR_GRUPO_WHATSAPP -> ActionCategory.LLAMADAS
 
     ActionType.LINTERNA_ON,
     ActionType.LINTERNA_OFF -> ActionCategory.LINTERNA
@@ -85,6 +88,7 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.LLAMAR_CONTACTO -> "Llamar a un contacto"
     ActionType.ABRIR_CHAT_WHATSAPP -> "Abrir contacto (WhatsApp)"
     ActionType.MENSAJE_WHATSAPP -> "Mensaje rápido (WhatsApp)"
+    ActionType.BUSCAR_GRUPO_WHATSAPP -> "Buscar grupo (WhatsApp)"
     ActionType.ABRIR_APP -> "Abrir una aplicación"
     ActionType.ABRIR_URL -> "Abrir página web / enlace"
     ActionType.REPRODUCIR_AUDIO -> "Reproducir un audio"
@@ -113,6 +117,7 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.LLAMAR_CONTACTO -> "Llama a un número de teléfono"
     ActionType.ABRIR_CHAT_WHATSAPP -> "Abre el chat de WhatsApp con el número guardado"
     ActionType.MENSAJE_WHATSAPP -> "Abre WhatsApp con un mensaje preescrito"
+    ActionType.BUSCAR_GRUPO_WHATSAPP -> "Abre WhatsApp y busca un grupo por su nombre exacto (requiere accesibilidad)"
     ActionType.ABRIR_APP -> "Abre una app por su packageName"
     ActionType.ABRIR_URL -> "Abre una página web o enlace (YouTube Music, etc.)"
     ActionType.REPRODUCIR_AUDIO -> "Reproduce un MP3 o WAV de tu teléfono"
@@ -141,6 +146,7 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.LLAMAR_CONTACTO -> Icons.Default.Phone
     ActionType.ABRIR_CHAT_WHATSAPP -> Icons.Default.Chat
     ActionType.MENSAJE_WHATSAPP -> Icons.Default.Send
+    ActionType.BUSCAR_GRUPO_WHATSAPP -> Icons.Default.Group
     ActionType.ABRIR_APP -> Icons.Default.Apps
     ActionType.ABRIR_URL -> Icons.Default.Language
     ActionType.REPRODUCIR_AUDIO -> Icons.Default.MusicNote
@@ -163,7 +169,95 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.MACRO -> Icons.Default.List
 }
 
-internal fun actionValueSummary(command: VoiceCommand): String = when (command.action) {
+internal fun resolveAppLabel(context: Context, packageName: String): String? {
+    val pkg = packageName.trim()
+    if (pkg.isEmpty()) return null
+    return runCatching {
+        val pm = context.packageManager
+        val info = pm.getApplicationInfo(pkg, 0)
+        pm.getApplicationLabel(info).toString().trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
+
+/**
+ * Resumen legible de una acción y su valor. Se usa en los pasos de MACRO y en
+ * la tarjeta del comando para mostrar nombres comprensibles en lugar del
+ * código o packageName crudo.
+ */
+internal fun actionStepSummary(
+    action: ActionType,
+    value: String,
+    appLabelResolver: (String) -> String? = { null }
+): String = when (action) {
+    ActionType.LINTERNA_ON -> "Encender linterna"
+    ActionType.LINTERNA_OFF -> "Apagar linterna"
+    ActionType.LLAMAR_CONTACTO -> "Llamar: ${value.ifBlank { "sin número" }}"
+    ActionType.ABRIR_CHAT_WHATSAPP -> "WhatsApp: ${value.ifBlank { "sin número" }}"
+    ActionType.MENSAJE_WHATSAPP -> {
+        val number = value.substringBefore('|').trim()
+        val message = value.substringAfter('|', "").trim()
+        when {
+            number.isEmpty() -> "Mensaje WhatsApp: sin número"
+            message.isEmpty() -> "Mensaje WhatsApp: $number"
+            else -> "Mensaje WhatsApp: $number · $message"
+        }
+    }
+
+    ActionType.BUSCAR_GRUPO_WHATSAPP ->
+        "Buscar grupo WhatsApp: ${value.ifBlank { "sin nombre" }}"
+
+    ActionType.ABRIR_APP -> {
+        val pkg = value.trim()
+        if (pkg.isEmpty()) {
+            "Abrir app: sin configurar"
+        } else {
+            val label = appLabelResolver(pkg)?.takeIf { it.isNotBlank() }
+            "Abrir app: ${label ?: pkg}"
+        }
+    }
+
+    ActionType.ABRIR_URL -> "Abrir enlace: ${value.ifBlank { "sin URL" }}"
+
+    ActionType.REPRODUCIR_AUDIO ->
+        "Reproducir audio: ${if (value.isBlank()) "sin audio" else audioDisplayName(value)}"
+
+    ActionType.BUSCAR_MUSICA -> "Buscar música: ${value.ifBlank { "sin búsqueda" }}"
+
+    ActionType.TEMPORIZADOR ->
+        "Temporizador: ${if (value.isBlank()) "sin duración" else TimerValue.describe(value)}"
+
+    ActionType.ALARMA -> "Alarma: ${value.ifBlank { "sin hora" }}"
+
+    ActionType.CLICK_PANTALLA -> {
+        val point = ScreenPoint.parse(value)
+        if (point == null) {
+            "Click en pantalla: sin punto"
+        } else {
+            val x = (point.xPercent * 100f).roundToInt()
+            val y = (point.yPercent * 100f).roundToInt()
+            "Click en pantalla: $x%, $y%"
+        }
+    }
+
+    ActionType.MODO_SILENCIO -> "Modo silencio"
+    ActionType.MODO_VIBRAR -> "Modo vibración"
+    ActionType.MODO_NORMAL -> "Modo normal"
+    ActionType.SUBIR_VOLUMEN -> "Subir volumen"
+    ActionType.BAJAR_VOLUMEN -> "Bajar volumen"
+    ActionType.MUSICA_ANTERIOR -> "Canción anterior"
+    ActionType.MUSICA_PLAY_PAUSA -> "Reproducir / pausar música"
+    ActionType.MUSICA_SIGUIENTE -> "Siguiente canción"
+    ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
+    ActionType.MENU_APAGADO -> "Menú de apagado"
+    ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
+    ActionType.DESLIZAR_ABAJO -> "Deslizar pantalla abajo"
+    ActionType.MACRO -> "Secuencia"
+}
+
+internal fun actionValueSummary(
+    command: VoiceCommand,
+    appLabelResolver: (String) -> String? = { null }
+): String = when (command.action) {
     ActionType.LINTERNA_ON,
     ActionType.LINTERNA_OFF,
     ActionType.BLOQUEAR_PANTALLA,
@@ -192,8 +286,17 @@ internal fun actionValueSummary(command: VoiceCommand): String = when (command.a
         }
     }
 
-    ActionType.ABRIR_APP ->
-        if (command.value.isBlank()) "Sin app configurada" else "App: ${command.value}"
+    ActionType.BUSCAR_GRUPO_WHATSAPP ->
+        if (command.value.isBlank()) "Sin grupo configurado" else "Grupo: ${command.value}"
+
+    ActionType.ABRIR_APP -> {
+        if (command.value.isBlank()) {
+            "Sin app configurada"
+        } else {
+            val label = appLabelResolver(command.value)?.takeIf { it.isNotBlank() }
+            if (label != null) "App: $label (${command.value})" else "App: ${command.value}"
+        }
+    }
 
     ActionType.ABRIR_URL ->
         if (command.value.isBlank()) "Sin URL configurada" else "URL: ${command.value}"
@@ -231,10 +334,13 @@ internal fun actionValueSummary(command: VoiceCommand): String = when (command.a
             "Secuencia: 0 pasos"
         } else {
             val detail = steps.mapIndexed { index, step ->
-                val title = ActionType.entries.firstOrNull { it.name == step.actionType }
-                    ?.let { actionTitle(it) }
-                    ?: step.actionType
-                "Paso ${index + 1}: $title"
+                val type = ActionType.entries.firstOrNull { it.name == step.actionType }
+                val summary = if (type != null) {
+                    actionStepSummary(type, step.value, appLabelResolver)
+                } else {
+                    step.actionType
+                }
+                "Paso ${index + 1}: $summary"
             }.joinToString(" → ")
             "Secuencia: ${steps.size} pasos ($detail)"
         }

@@ -1554,8 +1554,14 @@ private fun CommandCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val aliasPhrases = remember(command, slangEntries) {
         expandedAliasPhrases(command, slangEntries)
+    }
+    val valueSummary = remember(command, context) {
+        actionValueSummary(command) { packageName ->
+            resolveAppLabel(context, packageName)
+        }
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1589,7 +1595,7 @@ private fun CommandCard(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = actionValueSummary(command),
+                        text = valueSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = if (command.action == ActionType.MACRO) 4 else 2,

@@ -64,10 +64,11 @@ class PointPickerOverlayService : Service() {
         }
         val initialX = intent.getFloatExtra(EXTRA_X, 0.5f).coerceIn(0f, 1f)
         val initialY = intent.getFloatExtra(EXTRA_Y, 0.5f).coerceIn(0f, 1f)
-        showOverlay(initialX, initialY)
+        val requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L)
+        showOverlay(initialX, initialY, requestId)
     }
 
-    private fun showOverlay(initialX: Float, initialY: Float) {
+    private fun showOverlay(initialX: Float, initialY: Float, requestId: Long) {
         removeOverlayView()
         val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         if (wm == null) {
@@ -146,7 +147,7 @@ class PointPickerOverlayService : Service() {
         ).apply {
             setOnClickListener {
                 val value = ScreenPoint.format(reticle.fractionX, reticle.fractionY)
-                ScreenPointPickerState.publish(value)
+                ScreenPointPickerState.publish(requestId, value)
                 closeOverlay(returnToApp = true)
             }
         }
@@ -262,6 +263,7 @@ class PointPickerOverlayService : Service() {
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_POINT_PICKER"
         const val EXTRA_X = "x_percent"
         const val EXTRA_Y = "y_percent"
+        const val EXTRA_REQUEST_ID = "request_id"
     }
 }
 

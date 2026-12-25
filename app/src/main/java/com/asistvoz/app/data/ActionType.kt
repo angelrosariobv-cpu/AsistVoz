@@ -6,6 +6,7 @@ enum class ActionType(val title: String, val description: String) {
     LLAMAR_CONTACTO("Llamar a un contacto", "Marca un número de teléfono guardado"),
     ABRIR_CHAT_WHATSAPP("Abrir contacto (WhatsApp)", "Abre el chat de WhatsApp con el número guardado"),
     MENSAJE_WHATSAPP("Mensaje rápido (WhatsApp)", "Abre WhatsApp con un mensaje preescrito"),
+    BUSCAR_GRUPO_WHATSAPP("Buscar grupo (WhatsApp)", "Abre WhatsApp, busca un grupo por su nombre exacto y toca el primer resultado (requiere accesibilidad)"),
 
     // Linterna
     LINTERNA_ON("Encender linterna", "Enciende el flash de la cámara"),

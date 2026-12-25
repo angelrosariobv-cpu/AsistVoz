@@ -14,21 +14,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,25 +35,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
-import com.asistvoz.app.data.TimerValue
 
 /**
  * Editor de pasos para la acción MACRO / Secuencia. Permite añadir, eliminar,
  * reordenar y configurar cada paso con su acción, valor y pausa.
+ *
+ * Cada paso reutiliza [ActionValueInput], así que tiene exactamente los mismos
+ * selectores de contactos, apps, audio, punto en pantalla, enlaces y chips de
+ * tiempo que el diálogo de un comando normal.
  */
 @Composable
 internal fun MacroStepsEditor(
     steps: List<MacroStep>,
     error: String?,
-    onStepsChange: (List<MacroStep>) -> Unit,
-    onPickPoint: (Int) -> Unit
+    onStepsChange: (List<MacroStep>) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (steps.isEmpty()) {
@@ -107,8 +106,7 @@ internal fun MacroStepsEditor(
                 },
                 onDelete = {
                     onStepsChange(steps.filterIndexed { i, _ -> i != index })
-                },
-                onPickPoint = { onPickPoint(index) }
+                }
             )
         }
 
@@ -147,12 +145,17 @@ private fun MacroStepCard(
     onUpdate: (MacroStep) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onDelete: () -> Unit,
-    onPickPoint: () -> Unit
+    onDelete: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val type = ActionType.entries.firstOrNull { it.name == step.actionType }
         ?: ActionType.LINTERNA_ON
+    val summary = remember(type, step.value) {
+        actionStepSummary(type, step.value) { packageName ->
+            resolveAppLabel(context, packageName)
+        }
+    }
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
@@ -299,11 +302,29 @@ private fun MacroStepCard(
 
             Spacer(Modifier.height(8.dp))
 
-            MacroStepValueEditor(
-                step = step,
-                type = type,
-                onUpdate = onUpdate,
-                onPickPoint = onPickPoint
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                color = colors.primary.copy(alpha = 0.10f)
+            ) {
+                Text(
+                    text = summary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            ActionValueInput(
+                action = type,
+                value = step.value,
+                onValueChange = { updated ->
+                    onUpdate(step.copy(value = updated))
+                }
             )
 
             Spacer(Modifier.height(8.dp))
@@ -341,155 +362,6 @@ private fun MacroStepCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MacroStepValueEditor(
-    step: MacroStep,
-    type: ActionType,
-    onUpdate: (MacroStep) -> Unit,
-    onPickPoint: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    when (type) {
-        ActionType.BUSCAR_MUSICA -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Canción o playlist") },
-            placeholder = { Text("Scooby Doo") },
-            singleLine = true
-        )
-
-        ActionType.TEMPORIZADOR -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = step.value,
-                onValueChange = { onUpdate(step.copy(value = it)) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Duración") },
-                placeholder = { Text("5 = 5 min · 5m · 30s") },
-                supportingText = { Text("Minutos directos (5) o con unidad (5m, 30s).") },
-                singleLine = true
-            )
-            TimerQuickChips(
-                selectedValue = step.value,
-                onSelectMinutes = { minutes ->
-                    onUpdate(step.copy(value = TimerValue.chipValue(minutes)))
-                }
-            )
-        }
-
-        ActionType.ALARMA -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Hora de la alarma") },
-            placeholder = { Text("07:00") },
-            singleLine = true
-        )
-
-        ActionType.LLAMAR_CONTACTO,
-        ActionType.ABRIR_CHAT_WHATSAPP -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Número de teléfono") },
-            placeholder = { Text("+507 6000 0000") },
-            singleLine = true
-        )
-
-        ActionType.MENSAJE_WHATSAPP -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Número|mensaje") },
-            placeholder = { Text("50760000000|Hola") },
-            singleLine = true
-        )
-
-        ActionType.ABRIR_APP -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Paquete de la app (packageName)") },
-            placeholder = { Text("com.whatsapp") },
-            singleLine = true
-        )
-
-        ActionType.ABRIR_URL -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("URL o enlace") },
-            placeholder = { Text("https://music.youtube.com/") },
-            supportingText = { Text("Si falta http:// o https:// se añade https://.") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                capitalization = KeyboardCapitalization.None,
-                keyboardType = KeyboardType.Uri
-            )
-        )
-
-        ActionType.CLICK_PANTALLA -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = step.value,
-                onValueChange = { onUpdate(step.copy(value = it)) },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Coordenadas x%,y%") },
-                placeholder = { Text("0.50,0.85") },
-                supportingText = { Text("0.50,0.85 = centro horizontal, parte inferior.") },
-                singleLine = true
-            )
-            OutlinedButton(
-                onClick = onPickPoint,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.TouchApp,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("Elegir punto en pantalla")
-            }
-        }
-
-        ActionType.REPRODUCIR_AUDIO -> OutlinedTextField(
-            value = step.value,
-            onValueChange = { onUpdate(step.copy(value = it)) },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("URI del audio") },
-            placeholder = { Text("content://…") },
-            singleLine = true
-        )
-
-        ActionType.MACRO -> Text(
-            text = "Una secuencia no puede contener otra secuencia.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.error
-        )
-
-        ActionType.LINTERNA_ON,
-        ActionType.LINTERNA_OFF,
-        ActionType.MODO_SILENCIO,
-        ActionType.MODO_VIBRAR,
-        ActionType.MODO_NORMAL,
-        ActionType.SUBIR_VOLUMEN,
-        ActionType.BAJAR_VOLUMEN,
-        ActionType.MUSICA_ANTERIOR,
-        ActionType.MUSICA_PLAY_PAUSA,
-        ActionType.MUSICA_SIGUIENTE,
-        ActionType.BLOQUEAR_PANTALLA,
-        ActionType.MENU_APAGADO,
-        ActionType.CAPTURA_PANTALLA,
-        ActionType.DESLIZAR_ABAJO -> Text(
-            text = "Esta acción no necesita datos adicionales.",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant
-        )
     }
 }
 
