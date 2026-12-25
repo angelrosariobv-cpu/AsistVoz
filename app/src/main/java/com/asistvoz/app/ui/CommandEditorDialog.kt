@@ -2,9 +2,11 @@ package com.asistvoz.app.ui
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.provider.ContactsContract
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -31,9 +33,11 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -46,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,12 +66,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
+import com.asistvoz.app.data.ScreenPoint
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.TimerValue
+import com.asistvoz.app.data.UrlHelper
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.overlay.PointPickerOverlayService
+import com.asistvoz.app.overlay.ScreenPointPickerState
 import java.util.UUID
+import kotlin.math.roundToInt
 
 private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
 private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
@@ -122,6 +133,33 @@ fun CommandEditorDialog(
     var pickedAppLabel by remember(command?.id) { mutableStateOf<String?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
 
+    // --- CLICK_PANTALLA: coordenadas en porcentaje (0–100) y selector visual ---
+    var clickXText by remember(command?.id) {
+        mutableStateOf(
+            if (initialAction == ActionType.CLICK_PANTALLA) {
+                ScreenPoint.parse(initialRawValue)
+                    ?.let { percentInputFromFraction(it.xPercent) }
+                    .orEmpty()
+            } else {
+                ""
+            }
+        )
+    }
+    var clickYText by remember(command?.id) {
+        mutableStateOf(
+            if (initialAction == ActionType.CLICK_PANTALLA) {
+                ScreenPoint.parse(initialRawValue)
+                    ?.let { percentInputFromFraction(it.yPercent) }
+                    .orEmpty()
+            } else {
+                ""
+            }
+        )
+    }
+    var clickPointError by remember(command?.id) { mutableStateOf<String?>(null) }
+    // Índice de paso de MACRO que espera el punto, o null si es el comando principal.
+    var pickTargetStepIndex by remember(command?.id) { mutableStateOf<Int?>(null) }
+
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -168,8 +206,97 @@ fun CommandEditorDialog(
         )
         runCatching { contactPicker.launch(pickIntent) }
             .onFailure {
-                pickedContactError = "No se encontró una app de contactos en este dispositivo."
+                pickedContactError =
+                    "No se encontró una app de contactos en este dispositivo."
             }
+    }
+
+    // --- Selector visual de punto en pantalla (overlay con SYSTEM_ALERT_WINDOW) ---
+
+    fun launchPickerNow() {
+        val stepIndex = pickTargetStepIndex
+        val coordinates: Pair<Float, Float> = if (stepIndex != null) {
+            val stepPoint = ScreenPoint.parse(macroSteps.getOrNull(stepIndex)?.value.orEmpty())
+            (stepPoint?.xPercent ?: 0.5f) to (stepPoint?.yPercent ?: 0.5f)
+        } else {
+            val x = parsePercentInput(clickXText)
+            val y = parsePercentInput(clickYText)
+            if (x != null && y != null) x to y else 0.5f to 0.5f
+        }
+        runCatching { startPointPicker(context, coordinates.first, coordinates.second) }
+            .onFailure {
+                val message = "No se pudo abrir el selector de punto en pantalla."
+                if (stepIndex != null) macroError = message else clickPointError = message
+                pickTargetStepIndex = null
+            }
+    }
+
+    val overlayPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(context)) {
+            clickPointError = null
+            launchPickerNow()
+        } else {
+            val message = "Concede «Mostrar sobre otras aplicaciones» para elegir el punto."
+            if (pickTargetStepIndex != null) macroError = message else clickPointError = message
+            pickTargetStepIndex = null
+        }
+    }
+
+    val requestPointPicker: (Int?) -> Unit = { stepIndex ->
+        pickTargetStepIndex = stepIndex
+        clickPointError = null
+        if (stepIndex != null) {
+            macroError = null
+        } else {
+            valueError = null
+        }
+        if (Settings.canDrawOverlays(context)) {
+            launchPickerNow()
+        } else {
+            val permissionIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            runCatching { overlayPermissionLauncher.launch(permissionIntent) }
+                .onFailure {
+                    runCatching {
+                        overlayPermissionLauncher.launch(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        )
+                    }.onFailure {
+                        val message =
+                            "Abre los ajustes de la app y concede «Mostrar sobre otras aplicaciones»."
+                        if (stepIndex != null) macroError = message else clickPointError = message
+                        pickTargetStepIndex = null
+                    }
+                }
+        }
+    }
+
+    val pickedPoint by ScreenPointPickerState.pickedValue.collectAsStateWithLifecycle()
+    LaunchedEffect(pickedPoint) {
+        val raw = pickedPoint ?: return@LaunchedEffect
+        val stepIndex = pickTargetStepIndex
+        val parsed = ScreenPoint.parse(raw)
+        if (parsed != null) {
+            if (stepIndex != null) {
+                val updated = macroSteps.toMutableList()
+                if (stepIndex in updated.indices) {
+                    updated[stepIndex] = updated[stepIndex].copy(value = parsed.format())
+                    macroSteps = updated
+                    macroError = null
+                }
+            } else if (action == ActionType.CLICK_PANTALLA) {
+                clickXText = percentInputFromFraction(parsed.xPercent)
+                clickYText = percentInputFromFraction(parsed.yPercent)
+                clickPointError = null
+                valueError = null
+            }
+        }
+        pickTargetStepIndex = null
+        ScreenPointPickerState.consume()
     }
 
     fun trySave() {
@@ -217,6 +344,31 @@ fun CommandEditorDialog(
                     return
                 }
                 packageName
+            }
+
+            ActionType.ABRIR_URL -> {
+                val rawUrl = value.trim()
+                if (rawUrl.isEmpty() || rawUrl.any { it.isWhitespace() }) {
+                    valueError = "Escribe una URL válida sin espacios (ej. https://music.youtube.com/)."
+                    return
+                }
+                val normalized = UrlHelper.normalize(rawUrl)
+                if (Uri.parse(normalized).host.isNullOrBlank()) {
+                    valueError = "Escribe una página web válida (ej. https://music.youtube.com/)."
+                    return
+                }
+                normalized
+            }
+
+            ActionType.CLICK_PANTALLA -> {
+                val xPercent = parsePercentInput(clickXText)
+                val yPercent = parsePercentInput(clickYText)
+                if (xPercent == null || yPercent == null) {
+                    clickPointError =
+                        "Elige un punto en pantalla o escribe X e Y entre 0 y 100."
+                    return
+                }
+                ScreenPoint.format(xPercent, yPercent)
             }
 
             ActionType.REPRODUCIR_AUDIO -> {
@@ -455,6 +607,18 @@ fun CommandEditorDialog(
                                                         whatsAppMessage = ""
                                                         macroSteps =
                                                             MacroStep.parseList(originalValue)
+                                                    } else if (option == ActionType.CLICK_PANTALLA) {
+                                                        value = ""
+                                                        whatsAppMessage = ""
+                                                        macroSteps = emptyList()
+                                                        val point =
+                                                            ScreenPoint.parse(originalValue)
+                                                        clickXText = point?.let {
+                                                            percentInputFromFraction(it.xPercent)
+                                                        }.orEmpty()
+                                                        clickYText = point?.let {
+                                                            percentInputFromFraction(it.yPercent)
+                                                        }.orEmpty()
                                                     } else {
                                                         value = originalValue
                                                         whatsAppMessage = ""
@@ -462,6 +626,8 @@ fun CommandEditorDialog(
                                                     }
                                                     valueError = null
                                                     macroError = null
+                                                    clickPointError = null
+                                                    pickTargetStepIndex = null
                                                     pickedContactName = null
                                                     pickedContactError = null
                                                     pickedAppLabel = null
@@ -500,6 +666,85 @@ fun CommandEditorDialog(
                                 text = "Requiere el servicio de accesibilidad de AsistVoz (acciones globales y gestos). Si aún no está activo, la app te llevará a los ajustes de Accesibilidad.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        ActionType.CLICK_PANTALLA -> {
+                            Text(
+                                text = "Toca un punto exacto de la pantalla (por ejemplo, el botón de reproducir). Requiere el servicio de accesibilidad de AsistVoz al ejecutar el comando.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { requestPointPicker(null) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.TouchApp,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("Elegir punto en pantalla")
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Se minimiza AsistVoz y aparece una mira verde neón sobre otras apps. Arrástrala hasta el botón exacto y pulsa «Guardar punto».",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = clickXText,
+                                    onValueChange = {
+                                        clickXText = filterPercentInput(it)
+                                        clickPointError = null
+                                        valueError = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    label = { Text("X (%)") },
+                                    placeholder = { Text("50") },
+                                    supportingText = { Text("0 a 100") },
+                                    isError = clickPointError != null,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal
+                                    )
+                                )
+                                OutlinedTextField(
+                                    value = clickYText,
+                                    onValueChange = {
+                                        clickYText = filterPercentInput(it)
+                                        clickPointError = null
+                                        valueError = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    label = { Text("Y (%)") },
+                                    placeholder = { Text("85") },
+                                    supportingText = { Text("0 a 100") },
+                                    isError = clickPointError != null,
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Decimal
+                                    )
+                                )
+                            }
+                            Text(
+                                text = clickPointError ?: valueError
+                                    ?: "Centro = X 50, Y 50 · Parte inferior = Y 85. Se guarda como 0.50,0.85 (coordenadas relativas).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (clickPointError != null || valueError != null) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
 
@@ -718,6 +963,9 @@ fun CommandEditorDialog(
                                 onStepsChange = { updated ->
                                     macroSteps = updated
                                     macroError = null
+                                },
+                                onPickPoint = { stepIndex ->
+                                    requestPointPicker(stepIndex)
                                 }
                             )
                         }
@@ -821,6 +1069,37 @@ fun CommandEditorDialog(
                                     }
                                 }
                             }
+                        }
+
+                        ActionType.ABRIR_URL -> {
+                            OutlinedTextField(
+                                value = value,
+                                onValueChange = {
+                                    value = it
+                                    valueError = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Página web o enlace") },
+                                placeholder = { Text("https://music.youtube.com/") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Language,
+                                        contentDescription = null
+                                    )
+                                },
+                                supportingText = {
+                                    Text(
+                                        valueError
+                                            ?: "Ejemplo: https://music.youtube.com/ · Si falta http:// o https:// se añade https:// automáticamente."
+                                    )
+                                },
+                                isError = valueError != null,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.None,
+                                    keyboardType = KeyboardType.Uri
+                                )
+                            )
                         }
 
                         ActionType.REPRODUCIR_AUDIO -> {
@@ -969,3 +1248,48 @@ private fun readPickedContact(context: Context, uri: Uri): PickedContact? {
 
 private fun cleanPhoneNumber(raw: String): String =
     raw.trim().filter { it.isDigit() || it == '+' }
+
+// ------------------------------------------------------------ CLICK_PANTALLA
+
+private val PERCENT_INPUT_INVALID = Regex("[^0-9.,]")
+
+/** Convierte una fracción 0..1 (0.50) a texto de porcentaje amigable (50). */
+private fun percentInputFromFraction(fraction: Float): String {
+    val percent = fraction.coerceIn(0f, 1f) * 100f
+    val rounded = (percent * 10f).roundToInt() / 10f
+    return if (rounded % 1f == 0f) rounded.toInt().toString() else rounded.toString()
+}
+
+/** Lee X/Y en porcentaje (0..100) y devuelve la fracción 0..1, o null si no es válido. */
+private fun parsePercentInput(raw: String): Float? {
+    val normalized = raw.trim().replace(',', '.')
+    if (normalized.isEmpty()) return null
+    val value = normalized.toFloatOrNull() ?: return null
+    if (value.isNaN() || value < 0f || value > 100f) return null
+    return value / 100f
+}
+
+private fun filterPercentInput(raw: String): String =
+    raw.replace(PERCENT_INPUT_INVALID, "").take(6)
+
+/**
+ * Lanza el overlay selector y minimiza la tarea para que quede visible la
+ * pantalla anterior (por ejemplo YouTube Music) debajo de la mira verde.
+ */
+private fun startPointPicker(context: Context, xPercent: Float, yPercent: Float) {
+    val intent = Intent(context, PointPickerOverlayService::class.java)
+        .setAction(PointPickerOverlayService.ACTION_START)
+        .putExtra(PointPickerOverlayService.EXTRA_X, xPercent.coerceIn(0f, 1f))
+        .putExtra(PointPickerOverlayService.EXTRA_Y, yPercent.coerceIn(0f, 1f))
+    context.startService(intent)
+    context.findActivity()?.moveTaskToBack(true)
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}

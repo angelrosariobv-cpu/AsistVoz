@@ -17,6 +17,7 @@ import android.view.accessibility.AccessibilityEvent
  * - GLOBAL_ACTION_POWER_DIALOG (menú de apagado / reinicio)
  * - GLOBAL_ACTION_TAKE_SCREENSHOT (captura de pantalla, Android 9+)
  * - Gesto vertical de deslizar hacia abajo (bajar / siguiente video)
+ * - Toque/clic sintético en coordenadas relativas de pantalla (CLICK_PANTALLA)
  */
 class AsistVozAccessibilityService : AccessibilityService() {
 
@@ -41,6 +42,32 @@ class AsistVozAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /**
+     * Realiza un toque/clic sintético en la pantalla.
+     *
+     * @param xPercent posición horizontal relativa (0.0 = izquierda, 1.0 = derecha).
+     * @param yPercent posición vertical relativa (0.0 = arriba, 1.0 = abajo).
+     * @return true si el sistema aceptó el gesto.
+     */
+    fun performTap(xPercent: Float, yPercent: Float): Boolean {
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        if (width <= 0 || height <= 0) return false
+        val x = (xPercent.coerceIn(0f, 1f) * width)
+            .coerceIn(0f, (width - 1).toFloat())
+        val y = (yPercent.coerceIn(0f, 1f) * height)
+            .coerceIn(0f, (height - 1).toFloat())
+        val path = Path().apply {
+            moveTo(x, y)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 50L)
+        val gesture = GestureDescription.Builder()
+            .addStroke(stroke)
+            .build()
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
+    }
+
     companion object {
         @Volatile
         private var instance: AsistVozAccessibilityService? = null
@@ -55,6 +82,12 @@ class AsistVozAccessibilityService : AccessibilityService() {
         fun performGlobalActionIfConnected(action: Int): Boolean {
             val service = instance ?: return false
             return runCatching { service.performGlobalAction(action) }.getOrDefault(false)
+        }
+
+        /** Ejecuta un toque sintético si el servicio de accesibilidad está conectado. */
+        fun performTapIfConnected(xPercent: Float, yPercent: Float): Boolean {
+            val service = instance ?: return false
+            return service.performTap(xPercent, yPercent)
         }
 
         /**

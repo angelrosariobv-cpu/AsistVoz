@@ -14,12 +14,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -37,6 +39,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.asistvoz.app.data.ActionType
@@ -51,7 +55,8 @@ import com.asistvoz.app.data.TimerValue
 internal fun MacroStepsEditor(
     steps: List<MacroStep>,
     error: String?,
-    onStepsChange: (List<MacroStep>) -> Unit
+    onStepsChange: (List<MacroStep>) -> Unit,
+    onPickPoint: (Int) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (steps.isEmpty()) {
@@ -102,7 +107,8 @@ internal fun MacroStepsEditor(
                 },
                 onDelete = {
                     onStepsChange(steps.filterIndexed { i, _ -> i != index })
-                }
+                },
+                onPickPoint = { onPickPoint(index) }
             )
         }
 
@@ -141,7 +147,8 @@ private fun MacroStepCard(
     onUpdate: (MacroStep) -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onPickPoint: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val type = ActionType.entries.firstOrNull { it.name == step.actionType }
@@ -292,7 +299,12 @@ private fun MacroStepCard(
 
             Spacer(Modifier.height(8.dp))
 
-            MacroStepValueEditor(step = step, type = type, onUpdate = onUpdate)
+            MacroStepValueEditor(
+                step = step,
+                type = type,
+                onUpdate = onUpdate,
+                onPickPoint = onPickPoint
+            )
 
             Spacer(Modifier.height(8.dp))
 
@@ -302,17 +314,22 @@ private fun MacroStepCard(
                 color = colors.onSurfaceVariant
             )
             Spacer(Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                MacroStep.quickDelaysMs.forEach { delayMs ->
-                    NeonChip(
-                        text = formatDelay(delayMs),
-                        selected = step.delayMs == delayMs,
-                        onClick = { onUpdate(step.copy(delayMs = delayMs)) },
-                        modifier = Modifier.weight(1f)
-                    )
+            MacroStep.quickDelaysMs.chunked(3).forEach { rowDelays ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowDelays.forEach { delayMs ->
+                        NeonChip(
+                            text = formatDelay(delayMs),
+                            selected = step.delayMs == delayMs,
+                            onClick = { onUpdate(step.copy(delayMs = delayMs)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    repeat(3 - rowDelays.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
                 }
             }
             if (step.delayMs !in MacroStep.quickDelaysMs) {
@@ -331,7 +348,8 @@ private fun MacroStepCard(
 private fun MacroStepValueEditor(
     step: MacroStep,
     type: ActionType,
-    onUpdate: (MacroStep) -> Unit
+    onUpdate: (MacroStep) -> Unit,
+    onPickPoint: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     when (type) {
@@ -398,6 +416,46 @@ private fun MacroStepValueEditor(
             placeholder = { Text("com.whatsapp") },
             singleLine = true
         )
+
+        ActionType.ABRIR_URL -> OutlinedTextField(
+            value = step.value,
+            onValueChange = { onUpdate(step.copy(value = it)) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("URL o enlace") },
+            placeholder = { Text("https://music.youtube.com/") },
+            supportingText = { Text("Si falta http:// o https:// se añade https://.") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                keyboardType = KeyboardType.Uri
+            )
+        )
+
+        ActionType.CLICK_PANTALLA -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = step.value,
+                onValueChange = { onUpdate(step.copy(value = it)) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Coordenadas x%,y%") },
+                placeholder = { Text("0.50,0.85") },
+                supportingText = { Text("0.50,0.85 = centro horizontal, parte inferior.") },
+                singleLine = true
+            )
+            OutlinedButton(
+                onClick = onPickPoint,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.TouchApp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Elegir punto en pantalla")
+            }
+        }
 
         ActionType.REPRODUCIR_AUDIO -> OutlinedTextField(
             value = step.value,

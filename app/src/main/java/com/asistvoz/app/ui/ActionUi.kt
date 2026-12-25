@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
@@ -22,14 +23,17 @@ import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
+import com.asistvoz.app.data.ScreenPoint
 import com.asistvoz.app.data.TimerValue
 import com.asistvoz.app.data.VoiceCommand
+import kotlin.math.roundToInt
 
 internal enum class ActionCategory(val label: String) {
     LLAMADAS("Llamadas y WhatsApp"),
@@ -50,6 +54,7 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.LINTERNA_OFF -> ActionCategory.LINTERNA
 
     ActionType.ABRIR_APP,
+    ActionType.ABRIR_URL,
     ActionType.REPRODUCIR_AUDIO,
     ActionType.BUSCAR_MUSICA -> ActionCategory.APPS
 
@@ -68,7 +73,8 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.BLOQUEAR_PANTALLA,
     ActionType.MENU_APAGADO,
     ActionType.CAPTURA_PANTALLA,
-    ActionType.DESLIZAR_ABAJO -> ActionCategory.SISTEMA
+    ActionType.DESLIZAR_ABAJO,
+    ActionType.CLICK_PANTALLA -> ActionCategory.SISTEMA
 
     ActionType.MACRO -> ActionCategory.MACRO
 }
@@ -80,12 +86,14 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.ABRIR_CHAT_WHATSAPP -> "Abrir contacto (WhatsApp)"
     ActionType.MENSAJE_WHATSAPP -> "Mensaje rápido (WhatsApp)"
     ActionType.ABRIR_APP -> "Abrir una aplicación"
+    ActionType.ABRIR_URL -> "Abrir página web / enlace"
     ActionType.REPRODUCIR_AUDIO -> "Reproducir un audio"
     ActionType.BUSCAR_MUSICA -> "Buscar música"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
     ActionType.DESLIZAR_ABAJO -> "Deslizar pantalla abajo"
+    ActionType.CLICK_PANTALLA -> "Click en pantalla"
     ActionType.MODO_SILENCIO -> "Modo silencio"
     ActionType.MODO_VIBRAR -> "Modo vibración"
     ActionType.MODO_NORMAL -> "Modo normal"
@@ -106,12 +114,14 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.ABRIR_CHAT_WHATSAPP -> "Abre el chat de WhatsApp con el número guardado"
     ActionType.MENSAJE_WHATSAPP -> "Abre WhatsApp con un mensaje preescrito"
     ActionType.ABRIR_APP -> "Abre una app por su packageName"
+    ActionType.ABRIR_URL -> "Abre una página web o enlace (YouTube Music, etc.)"
     ActionType.REPRODUCIR_AUDIO -> "Reproduce un MP3 o WAV de tu teléfono"
     ActionType.BUSCAR_MUSICA -> "Busca y reproduce una canción o playlist"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquea la pantalla (requiere accesibilidad)"
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
     ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
     ActionType.DESLIZAR_ABAJO -> "Desliza hacia abajo para bajar o siguiente video (requiere accesibilidad)"
+    ActionType.CLICK_PANTALLA -> "Toca un punto exacto de la pantalla (requiere accesibilidad)"
     ActionType.MODO_SILENCIO -> "Silencia el teléfono (requiere acceso a No molestar)"
     ActionType.MODO_VIBRAR -> "Pone el teléfono en vibración"
     ActionType.MODO_NORMAL -> "Restaura el timbre normal"
@@ -132,12 +142,14 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.ABRIR_CHAT_WHATSAPP -> Icons.Default.Chat
     ActionType.MENSAJE_WHATSAPP -> Icons.Default.Send
     ActionType.ABRIR_APP -> Icons.Default.Apps
+    ActionType.ABRIR_URL -> Icons.Default.Language
     ActionType.REPRODUCIR_AUDIO -> Icons.Default.MusicNote
     ActionType.BUSCAR_MUSICA -> Icons.Default.Search
     ActionType.BLOQUEAR_PANTALLA -> Icons.Default.Lock
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
     ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
     ActionType.DESLIZAR_ABAJO -> Icons.Default.KeyboardArrowDown
+    ActionType.CLICK_PANTALLA -> Icons.Default.TouchApp
     ActionType.MODO_SILENCIO -> Icons.Default.NotificationsOff
     ActionType.MODO_VIBRAR -> Icons.Default.Vibration
     ActionType.MODO_NORMAL -> Icons.Default.Notifications
@@ -182,6 +194,20 @@ internal fun actionValueSummary(command: VoiceCommand): String = when (command.a
 
     ActionType.ABRIR_APP ->
         if (command.value.isBlank()) "Sin app configurada" else "App: ${command.value}"
+
+    ActionType.ABRIR_URL ->
+        if (command.value.isBlank()) "Sin URL configurada" else "URL: ${command.value}"
+
+    ActionType.CLICK_PANTALLA -> {
+        val point = ScreenPoint.parse(command.value)
+        if (point == null) {
+            "Sin punto configurado"
+        } else {
+            val x = (point.xPercent * 100f).roundToInt()
+            val y = (point.yPercent * 100f).roundToInt()
+            "Punto: $x %, $y % (${point.format()})"
+        }
+    }
 
     ActionType.REPRODUCIR_AUDIO ->
         if (command.value.isBlank()) "Sin audio configurado" else "Audio: ${audioDisplayName(command.value)}"

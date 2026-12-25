@@ -112,6 +112,11 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Overlay transparente para elegir un punto de la pantalla (CLICK_PANTALLA) -->
+        <service
+            android:name=".overlay.PointPickerOverlayService"
+            android:exported="false" />
+
         <!-- Proveedor de archivos para instalar el APK descargado -->
         <provider
             android:name="androidx.core.content.FileProvider"

@@ -13,6 +13,7 @@ enum class ActionType(val title: String, val description: String) {
 
     // Apps y multimedia
     ABRIR_APP("Abrir una aplicación", "Abre una app instalada por su nombre de paquete"),
+    ABRIR_URL("Abrir página web / enlace", "Abre una URL o enlace (páginas web, YouTube Music, etc.)"),
     REPRODUCIR_AUDIO("Reproducir audio", "Reproduce un archivo de audio local (MP3, WAV…)"),
     BUSCAR_MUSICA("Buscar música", "Busca y reproduce una canción o playlist por voz"),
 
@@ -35,6 +36,7 @@ enum class ActionType(val title: String, val description: String) {
     MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar"),
     CAPTURA_PANTALLA("Captura de pantalla", "Toma una captura de pantalla (requiere accesibilidad)"),
     DESLIZAR_ABAJO("Deslizar pantalla abajo", "Desliza hacia abajo para bajar o pasar al siguiente video (requiere accesibilidad)"),
+    CLICK_PANTALLA("Click en pantalla", "Toca un punto exacto de la pantalla por coordenadas relativas x%,y% (requiere accesibilidad)"),
 
     // Macros / secuencias
     MACRO("Macro / Secuencia", "Ejecuta varios pasos en orden con pausas configurables")

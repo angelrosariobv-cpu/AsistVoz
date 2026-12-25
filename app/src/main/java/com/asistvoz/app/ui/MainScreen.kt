@@ -94,6 +94,7 @@ import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.expandedAliasPhrases
+import com.asistvoz.app.overlay.ScreenPointPickerState
 import com.asistvoz.app.ui.theme.neonGlow
 import com.asistvoz.app.update.AppUpdater
 import kotlinx.coroutines.delay
@@ -216,6 +217,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val closeEditor: () -> Unit = {
         showEditor = false
         editingCommand = null
+        ScreenPointPickerState.consume()
     }
 
     val openNewSlang: () -> Unit = {
@@ -356,6 +358,7 @@ fun MainScreen(viewModel: MainViewModel) {
             FloatingActionButton(
                 onClick = {
                     if (section == MainSection.COMMANDS) {
+                        ScreenPointPickerState.consume()
                         editingCommand = null
                         showEditor = true
                     } else {
@@ -509,6 +512,7 @@ fun MainScreen(viewModel: MainViewModel) {
                             command = command,
                             slangEntries = slangEntries,
                             onEdit = {
+                                ScreenPointPickerState.consume()
                                 editingCommand = command
                                 showEditor = true
                             },

@@ -27,7 +27,9 @@ import androidx.core.content.ContextCompat
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
+import com.asistvoz.app.data.ScreenPoint
 import com.asistvoz.app.data.TimerValue
+import com.asistvoz.app.data.UrlHelper
 import com.asistvoz.app.data.VoiceCommand
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +39,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Ejecuta las acciones de los comandos. Devuelve un texto breve de resultado
@@ -87,6 +90,7 @@ class CommandExecutor(context: Context) {
                 ActionType.ABRIR_CHAT_WHATSAPP -> openWhatsAppChat(value)
                 ActionType.MENSAJE_WHATSAPP -> openWhatsAppMessage(value)
                 ActionType.ABRIR_APP -> openApp(value)
+                ActionType.ABRIR_URL -> openUrl(value)
                 ActionType.REPRODUCIR_AUDIO -> playAudio(value)
                 ActionType.BUSCAR_MUSICA -> searchMusic(value)
                 ActionType.MODO_SILENCIO -> setRingerMode(AudioManager.RINGER_MODE_SILENT)
@@ -112,6 +116,7 @@ class CommandExecutor(context: Context) {
                 ActionType.MENU_APAGADO -> openPowerMenu()
                 ActionType.CAPTURA_PANTALLA -> captureScreen()
                 ActionType.DESLIZAR_ABAJO -> swipeDown()
+                ActionType.CLICK_PANTALLA -> tapScreen(value)
                 ActionType.MACRO -> "No se puede ejecutar una secuencia dentro de otra secuencia."
             }
         } catch (e: SecurityException) {
@@ -306,6 +311,37 @@ class CommandExecutor(context: Context) {
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         appContext.startActivity(launchIntent)
         return "Abriendo $packageName…"
+    }
+
+    /**
+     * Abre una página web o enlace con el navegador/app predeterminada
+     * (por ejemplo YouTube Music). Si falta el esquema se antepone https://.
+     */
+    private fun openUrl(rawValue: String): String {
+        val raw = rawValue.trim()
+        if (raw.isEmpty()) {
+            val message = "El comando de enlace no tiene una URL configurada."
+            showToast(message)
+            return message
+        }
+        val normalized = UrlHelper.normalize(raw)
+        return try {
+            val uri = Uri.parse(normalized)
+            if (uri.toString().isBlank()) {
+                val message = "La URL del comando no es válida."
+                showToast(message)
+                return message
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            appContext.startActivity(intent)
+            "Abriendo enlace: $normalized…"
+        } catch (e: Exception) {
+            val message = "No se pudo abrir el enlace. Comprueba que la URL sea válida."
+            showToast(message)
+            message
+        }
     }
 
     private fun playAudio(rawUri: String): String {
@@ -563,6 +599,36 @@ class CommandExecutor(context: Context) {
             return message
         }
         return "Deslizando pantalla hacia abajo…"
+    }
+
+    /**
+     * Toca un punto exacto de la pantalla en coordenadas relativas x%,y%
+     * (0.0–1.0) mediante un gesto de accesibilidad de 50 ms.
+     */
+    private fun tapScreen(rawValue: String): String {
+        val point = ScreenPoint.parse(rawValue)
+        if (point == null) {
+            val message = "El comando de clic no tiene coordenadas válidas (formato 0.50,0.85)."
+            showToast(message)
+            return message
+        }
+        if (!AsistVozAccessibilityService.isConnected()) {
+            promptEnableAccessibility("hacer clic en pantalla")
+            return "Activa el servicio de accesibilidad de AsistVoz para hacer clic en pantalla."
+        }
+        val dispatched = AsistVozAccessibilityService.performTapIfConnected(
+            point.xPercent,
+            point.yPercent
+        )
+        if (!dispatched) {
+            val message =
+                "No se pudo hacer clic en pantalla. Revisa el servicio de accesibilidad de AsistVoz."
+            showToast(message)
+            return message
+        }
+        val xLabel = (point.xPercent * 100f).roundToInt()
+        val yLabel = (point.yPercent * 100f).roundToInt()
+        return "Clic en pantalla ($xLabel %, $yLabel %)…"
     }
 
     private fun performAccessibilityGlobalAction(

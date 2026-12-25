@@ -23,7 +23,7 @@ data class MacroStep(
 
     companion object {
         const val DEFAULT_DELAY_MS = 500L
-        val quickDelaysMs: List<Long> = listOf(0L, 500L, 1000L, 2000L)
+        val quickDelaysMs: List<Long> = listOf(0L, 500L, 1000L, 2000L, 2500L, 3000L)
 
         /** Lista JSON guardada en `VoiceCommand.value` para la acción MACRO. */
         fun encodeList(steps: List<MacroStep>): String {
