@@ -428,16 +428,18 @@ class VoiceListenerService : Service() {
         val appContext = applicationContext
         val commands = CommandRepository.loadCommands(appContext)
         val slangEntries = SlangDictionaryRepository.loadEntries(appContext)
-        val freeMode = RecognitionModeRepository.isFreeMode(appContext)
+        // La escucha continua siempre usa Modo Libre (sin gramática restringida).
+        val freeMode = true
         val wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(appContext)
-        val wakeWord = if (wakeWordEnabled) {
-            RecognitionModeRepository.wakeWord(appContext)
+        val wakeLabel = if (wakeWordEnabled) {
+            RecognitionModeRepository.wakeWords(appContext).firstOrNull().orEmpty()
         } else {
             ""
         }
         val lookup = buildExpandedCommandMap(commands, slangEntries)
-        // En modo gramática con palabra de activación, se antepone a cada frase.
-        val grammarJson = buildGrammarFromLookup(lookup, wakeWord)
+        // El JSON solo se conserva para el visor informativo de la UI; nunca
+        // se pasa como gramática al Recognizer continuo.
+        val grammarJson = buildGrammarFromLookup(lookup, wakeLabel)
         val stats = GrammarStats(
             phraseCount = lookup.size,
             aliasCount = countSlangAliases(slangEntries)
@@ -449,7 +451,7 @@ class VoiceListenerService : Service() {
             grammarJson = grammarJson,
             stats = stats,
             freeMode = freeMode,
-            wakeWord = wakeWord,
+            wakeWord = wakeLabel,
             aliasDescriptions = buildAliasDescriptions(commands, slangEntries, lookup),
             maxCommandWords = lookup.keys.maxOfOrNull { phrase ->
                 phrase.split(' ').count { it.isNotEmpty() }
@@ -467,8 +469,8 @@ class VoiceListenerService : Service() {
 
             val revisionBeforeLoad = GrammarRevision.current(applicationContext)
             val snapshot = loadGrammarSnapshot()
-            Log.d(LOG_TAG, "Gramática cargada: ${snapshot.grammarJson}")
-            Log.d(LOG_TAG, "Modo libre (sin gramática): ${snapshot.freeMode}")
+            Log.d(LOG_TAG, "Comandos cargados (mapa exacto): ${snapshot.grammarJson}")
+            Log.d(LOG_TAG, "Modo libre forzado (sin gramática): true")
             if (!sessionActive || stopRequested.get()) return
 
             startSpeechSession(model, snapshot)
@@ -504,8 +506,8 @@ class VoiceListenerService : Service() {
 
         try {
             val snapshot = loadGrammarSnapshot()
-            Log.d(LOG_TAG, "Gramática cargada: ${snapshot.grammarJson}")
-            Log.d(LOG_TAG, "Modo libre (sin gramática): ${snapshot.freeMode}")
+            Log.d(LOG_TAG, "Comandos cargados (mapa exacto): ${snapshot.grammarJson}")
+            Log.d(LOG_TAG, "Modo libre forzado (sin gramática): true")
             if (!sessionActive || stopRequested.get()) return
 
             startSpeechSession(model, snapshot)
@@ -535,9 +537,10 @@ class VoiceListenerService : Service() {
     }
 
     /**
-     * Crea un Recognizer nuevo con la gramática indicada y lo conecta a un
-     * SpeechService nuevo. El SpeechService/Recognizer anterior debe haberse
-     * liberado antes con [releaseCurrentSpeech].
+     * Crea un Recognizer nuevo SIEMPRE en Modo Libre (sin grammarJson) para
+     * evitar que Vosk fuerce palabras distintas hacia comandos parecidos.
+     * El SpeechService/Recognizer anterior debe haberse liberado antes con
+     * [releaseCurrentSpeech].
      *
      * La versión publicada com.alphacephei:vosk-android:0.3.75 solo expone el
      * constructor SpeechService(Recognizer, float) y crea internamente su
@@ -552,16 +555,11 @@ class VoiceListenerService : Service() {
             Log.w(TAG, "Había una sesión de voz activa; se libera antes de crear otra")
             releaseCurrentSpeech()
         }
-        // Se crea directamente con el resultado fresco de SharedPreferences +
-        // diccionario de jerga. En modo libre se omite el parámetro grammarJson.
-        val recognizer = if (snapshot.freeMode) {
-            Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f) en modo libre (sin gramática)")
-            runBlocking(Dispatchers.IO) { Recognizer(model, SAMPLE_RATE.toFloat()) }
-        } else {
-            Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f, grammarJson)")
-            runBlocking(Dispatchers.IO) {
-                Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
-            }
+        // Modo Libre permanente: nunca se pasa la lista restringida de comandos
+        // como gramática al reconocedor continuo.
+        Log.d(LOG_TAG, "Creando Recognizer(model, ${SAMPLE_RATE}f) en Modo Libre permanente (sin gramática)")
+        val recognizer = runBlocking(Dispatchers.IO) {
+            Recognizer(model, SAMPLE_RATE.toFloat())
         }
         // Activa el modelo de locutor (instancia única compartida) para que
         // cada resultado de Vosk incluya el vector x-vector «spk».
@@ -599,7 +597,7 @@ class VoiceListenerService : Service() {
         VoiceStateStore.setActiveGrammar(
             snapshot.grammarJson,
             snapshot.stats,
-            snapshot.freeMode
+            true
         )
 
         if (!speech.startListening(SessionListener(generation))) {
@@ -955,61 +953,77 @@ class VoiceListenerService : Service() {
         }
         val inPriority = priorityActive && now <= priorityUntilMs
 
+        // Validación estricta de la palabra de activación: solo alias exactos
+        // configurados por el usuario, como palabra(s) completa(s). Nunca
+        // prefijos, subcadenas ni similitud difusa.
+        val wakeEnabled = RecognitionModeRepository.isWakeWordEnabled(appContext)
+        val wakeAliases = if (wakeEnabled) {
+            RecognitionModeRepository.wakeWords(appContext)
+        } else {
+            emptyList()
+        }
+        val wakeLabel = wakeAliases.firstOrNull() ?: RecognitionModeRepository.wakeWord(appContext)
+        var wakeMatchedLabel: String? = null
         var effectiveText = normalized
-        var wakeWord = ""
-        if (!inPriority) {
-            wakeWord = if (RecognitionModeRepository.isWakeWordEnabled(appContext)) {
-                TextNormalizer.normalizePhrase(RecognitionModeRepository.wakeWord(appContext))
-            } else {
-                ""
+
+        if (wakeEnabled) {
+            val match = findExactWakeWordMatch(normalized, wakeAliases)
+            if (match == null) {
+                VoiceStateStore.setAliasMatch("")
+                VoiceStateStore.setNoMatchMessage(
+                    "Ignorado: falta palabra de activación «$wakeLabel»"
+                )
+                Log.d(
+                    LOG_TAG,
+                    "Frase ignorada: no contiene la palabra de activación exacta «$wakeLabel» " +
+                        "(alias=$wakeAliases, texto=«$normalized»)"
+                )
+                return
             }
-            if (wakeWord.isNotEmpty()) {
-                // Búsqueda como palabra completa en cualquier parte de la frase;
-                // se usa el texto posterior a la ÚLTIMA aparición.
-                val afterWake = textAfterLastWakeWord(normalized, wakeWord)
-                if (afterWake == null) {
-                    VoiceStateStore.setAliasMatch("")
-                    VoiceStateStore.setNoMatchMessage(
-                        "Ignorado: falta palabra de activación «$wakeWord»"
-                    )
-                    Log.d(
-                        LOG_TAG,
-                        "Frase ignorada porque no contiene la palabra de activación " +
-                            "«$wakeWord» como palabra completa: «$normalized»"
-                    )
-                    return
-                }
-                effectiveText = afterWake
-            }
+            wakeMatchedLabel = wakeLabel
+            effectiveText = match.remainder
         }
 
         // Ruido demasiado corto: no ejecutar ningún comando.
         if (effectiveText.length < MIN_COMMAND_LENGTH) {
             VoiceStateStore.setAliasMatch("")
-            VoiceStateStore.setNoMatchMessage("Sin comando para: '$effectiveText'")
+            if (wakeMatchedLabel != null) {
+                VoiceStateStore.setNoMatchMessage(
+                    "Ignorado ('$wakeMatchedLabel'): no existe el comando '$effectiveText'"
+                )
+            } else {
+                VoiceStateStore.setNoMatchMessage("Sin comando para: '$effectiveText'")
+            }
             return
         }
 
         val words = effectiveText.split(' ').filter { it.isNotEmpty() }
         val tooManyWords = words.size > activeMaxCommandWords
 
-        // Coincidencia exacta de la frase completa (sin palabra de activación).
-        // Si el usuario dijo una oración larga que solo contiene una palabra de
-        // comando, no hay clave en el mapa y se ignora por completo.
+        // Coincidencia EXACTA de toda la frase restante contra el mapa expandido
+        // (comandos + alias del SlangDictionary). Sin coincidencia parcial.
         val command = if (tooManyWords) null else activeLookup[effectiveText]
         if (command == null) {
-            val reason = if (tooManyWords) {
-                "Sin comando para: '$effectiveText' (${words.size} palabras; máximo $activeMaxCommandWords)"
-            } else {
-                "Sin comando para: '$effectiveText'"
-            }
             VoiceStateStore.setAliasMatch("")
-            VoiceStateStore.setNoMatchMessage(reason)
+            if (wakeMatchedLabel != null) {
+                VoiceStateStore.setNoMatchMessage(
+                    "Ignorado ('$wakeMatchedLabel'): no existe el comando '$effectiveText'"
+                )
+            } else {
+                VoiceStateStore.setNoMatchMessage(
+                    if (tooManyWords) {
+                        "Sin comando para: '$effectiveText' (${words.size} palabras; máximo $activeMaxCommandWords)"
+                    } else {
+                        "Sin comando para: '$effectiveText'"
+                    }
+                )
+            }
             Log.d(
                 LOG_TAG,
                 "Sin comando exacto para «$effectiveText» " +
                     "(palabras=${words.size}, max=$activeMaxCommandWords, " +
-                    "claves=${activeLookup.size}, modoRapido=$inPriority, wake=«$wakeWord»)"
+                    "claves=${activeLookup.size}, modoRapido=$inPriority, " +
+                    "wake=«${wakeLabel.ifEmpty { "ninguna" }}»)"
             )
             return
         }
@@ -1051,15 +1065,20 @@ class VoiceListenerService : Service() {
             return
         }
 
-        // Llave de voz: si está activa y hay huella guardada, valida el locutor
-        // antes de ejecutar cualquier comando mediante similitud coseno.
+        // Llave de voz: doble filtro. Si está activa y hay huella guardada,
+        // valida el locutor antes de ejecutar cualquier comando.
+        val ignoredPrefix = if (wakeMatchedLabel != null) {
+            "Ignorado ('$wakeMatchedLabel'): "
+        } else {
+            "Ignorado: "
+        }
         var voiceSimilarityPercent: Int? = null
         if (VoiceKeyRepository.isEnabled(appContext)) {
             val storedVector = VoiceKeyRepository.loadVector(appContext)
             if (storedVector != null) {
                 if (speakerVector == null || speakerVector.isEmpty()) {
                     VoiceStateStore.setAliasMatch("")
-                    VoiceStateStore.setNoMatchMessage("Ignorado: no se pudo verificar tu voz")
+                    VoiceStateStore.setNoMatchMessage("${ignoredPrefix}no se pudo verificar tu voz")
                     Log.d(
                         LOG_TAG,
                         "Llave de voz: resultado sin vector spk; comando ignorado"
@@ -1072,7 +1091,7 @@ class VoiceListenerService : Service() {
                 if (similarity < threshold) {
                     VoiceStateStore.setAliasMatch("")
                     VoiceStateStore.setNoMatchMessage(
-                        "Ignorado: no coincide tu voz (similitud: $percent%)"
+                        "${ignoredPrefix}no coincide tu voz ($percent%)"
                     )
                     Log.d(
                         LOG_TAG,
@@ -1116,34 +1135,61 @@ class VoiceListenerService : Service() {
         }
     }
 
+    private data class ExactWakeMatch(
+        val remainder: String,
+        val alias: String
+    )
+
     /**
-     * Busca [wakeWord] como palabra(s) completa(s) en [normalized] y devuelve
-     * el texto posterior a su ÚLTIMA aparición. Devuelve null si no aparece.
-     * Equivale a regex \b$wakeWord\b sobre texto ya normalizado.
+     * Busca únicamente coincidencias EXACTAS de palabra(s) completa(s) de los
+     * alias configurados sobre el texto ya normalizado. Devuelve el texto
+     * posterior a la ÚLTIMA aparición exacta o null si no existe. Equivale a
+     * \b(alias1|alias2|...)\b sin prefijos, subcadenas ni fuzzy matching.
      */
-    private fun textAfterLastWakeWord(normalized: String, wakeWord: String): String? {
-        val wakeTokens = wakeWord.split(' ').filter { it.isNotEmpty() }
-        if (wakeTokens.isEmpty()) return normalized
+    private fun findExactWakeWordMatch(
+        normalized: String,
+        aliases: List<String>
+    ): ExactWakeMatch? {
         val tokens = normalized.split(' ').filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        val aliasTokensList = aliases
+            .map { alias -> alias.split(' ').filter { it.isNotEmpty() } }
+            .filter { it.isNotEmpty() }
+        if (aliasTokensList.isEmpty()) return null
+
         var lastEnd = -1
+        var lastAlias = ""
         var index = 0
-        while (index + wakeTokens.size <= tokens.size) {
-            var matches = true
-            for (offset in wakeTokens.indices) {
-                if (tokens[index + offset] != wakeTokens[offset]) {
-                    matches = false
-                    break
+        while (index < tokens.size) {
+            var matchedLength = 0
+            var matchedAlias = ""
+            for (aliasTokens in aliasTokensList) {
+                if (index + aliasTokens.size > tokens.size) continue
+                var matches = true
+                for (offset in aliasTokens.indices) {
+                    if (tokens[index + offset] != aliasTokens[offset]) {
+                        matches = false
+                        break
+                    }
+                }
+                if (matches && aliasTokens.size > matchedLength) {
+                    matchedLength = aliasTokens.size
+                    matchedAlias = aliasTokens.joinToString(" ")
                 }
             }
-            if (matches) {
-                lastEnd = index + wakeTokens.size
-                index += wakeTokens.size
+            if (matchedLength > 0) {
+                lastEnd = index + matchedLength
+                lastAlias = matchedAlias
+                index += matchedLength
             } else {
                 index += 1
             }
         }
         if (lastEnd < 0) return null
-        return tokens.drop(lastEnd).joinToString(" ")
+        return ExactWakeMatch(
+            remainder = tokens.drop(lastEnd).joinToString(" "),
+            alias = lastAlias
+        )
     }
 
     private fun isMusicActive(): Boolean = runCatching {

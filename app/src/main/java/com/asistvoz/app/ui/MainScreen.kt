@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,19 +85,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.audio.ListenerStatus
+import com.asistvoz.app.audio.VoiceKeyCalibrator
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.GrammarStats
@@ -143,10 +150,9 @@ fun MainScreen(viewModel: MainViewModel) {
     val aliasCaptureState by viewModel.aliasCaptureState.collectAsStateWithLifecycle()
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
-    val freeMode by viewModel.freeMode.collectAsStateWithLifecycle()
     val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
-    val wakeWord by viewModel.wakeWord.collectAsStateWithLifecycle()
+    val wakeWords by viewModel.wakeWords.collectAsStateWithLifecycle()
     val floatingBubbleEnabled by viewModel.floatingBubbleEnabled.collectAsStateWithLifecycle()
     val voiceKeyEnabled by viewModel.voiceKeyEnabled.collectAsStateWithLifecycle()
     val voiceKeyThreshold by viewModel.voiceKeyThreshold.collectAsStateWithLifecycle()
@@ -164,6 +170,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var editingSlang by remember { mutableStateOf<SlangEntry?>(null) }
     var slangToDelete by remember { mutableStateOf<SlangEntry?>(null) }
     var showGrammarDialog by remember { mutableStateOf(false) }
+    var showVoiceKeyDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -565,13 +572,6 @@ fun MainScreen(viewModel: MainViewModel) {
                 }
 
                 item {
-                    FreeModeCard(
-                        enabled = freeMode,
-                        onToggle = { viewModel.setFreeMode(it) }
-                    )
-                }
-
-                item {
                     IgnoreMultimediaCard(
                         enabled = ignoreMultimedia,
                         onToggle = { viewModel.setIgnoreMultimedia(it) }
@@ -581,9 +581,9 @@ fun MainScreen(viewModel: MainViewModel) {
                 item {
                     WakeWordCard(
                         enabled = wakeWordEnabled,
-                        wakeWord = wakeWord,
+                        wakeWords = wakeWords,
                         onToggle = { viewModel.setWakeWordEnabled(it) },
-                        onWakeWordChange = { viewModel.setWakeWord(it) }
+                        onWakeWordsChange = { viewModel.setWakeWords(it) }
                     )
                 }
 
@@ -595,7 +595,10 @@ fun MainScreen(viewModel: MainViewModel) {
                         captureState = voiceKeyCaptureState,
                         onToggle = { viewModel.setVoiceKeyEnabled(it) },
                         onThresholdChange = { viewModel.setVoiceKeyThreshold(it) },
-                        onCapture = { viewModel.captureVoiceKey() },
+                        onCapture = {
+                            showVoiceKeyDialog = true
+                            viewModel.captureVoiceKey()
+                        },
                         onClear = { viewModel.clearVoiceKeyVector() }
                     )
                 }
@@ -814,10 +817,10 @@ fun MainScreen(viewModel: MainViewModel) {
                     if (voice.freeMode) {
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Modo libre activo: Vosk escucha SIN gramática restringida; " +
-                                "esta lista está configurada pero no se aplica hasta desactivarlo.",
+                            text = "Modo Libre permanente: Vosk escucha SIEMPRE sin gramática restringida. " +
+                                "Esta lista es solo informativa y no se pasa al reconocedor.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Spacer(Modifier.height(8.dp))
@@ -842,6 +845,21 @@ fun MainScreen(viewModel: MainViewModel) {
                 TextButton(onClick = { showGrammarDialog = false }) {
                     Text("Cerrar")
                 }
+            }
+        )
+    }
+
+    if (showVoiceKeyDialog) {
+        VoiceKeyCalibrationDialog(
+            state = voiceKeyCaptureState,
+            onRetry = { viewModel.captureVoiceKey() },
+            onCancel = {
+                viewModel.cancelVoiceKeyCapture()
+                showVoiceKeyDialog = false
+            },
+            onClose = {
+                viewModel.resetVoiceKeyCaptureState()
+                showVoiceKeyDialog = false
             }
         )
     }
@@ -1415,35 +1433,43 @@ private fun IgnoreMultimediaCard(
     }
 }
 
+private fun parseWakeWordsDraft(raw: String): List<String> =
+    raw.split(',', ';', '\n')
+        .map { TextNormalizer.normalizePhrase(it) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
 @Composable
 private fun WakeWordCard(
     enabled: Boolean,
-    wakeWord: String,
+    wakeWords: List<String>,
     onToggle: (Boolean) -> Unit,
-    onWakeWordChange: (String) -> Unit
+    onWakeWordsChange: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
-    var draft by remember { mutableStateOf(wakeWord) }
+    var draft by remember { mutableStateOf(wakeWords.joinToString(", ")) }
 
-    // Mantiene el campo sincronizado si la palabra guardada cambia fuera.
-    LaunchedEffect(wakeWord) {
-        if (TextNormalizer.normalizePhrase(draft) != wakeWord) {
-            draft = wakeWord
+    // Mantiene el campo sincronizado si la lista guardada cambia fuera.
+    LaunchedEffect(wakeWords) {
+        if (parseWakeWordsDraft(draft) != wakeWords) {
+            draft = wakeWords.joinToString(", ")
         }
     }
 
-    // Guardado con pequeña espera para no recargar la gramática en cada tecla.
+    // Guardado con pequeña espera para no escribir en cada tecla.
     LaunchedEffect(draft) {
-        val normalized = TextNormalizer.normalizePhrase(draft)
+        val normalized = parseWakeWordsDraft(draft)
         if (normalized.isEmpty()) {
             delay(600)
-            if (TextNormalizer.normalizePhrase(draft).isEmpty()) draft = wakeWord
+            if (parseWakeWordsDraft(draft).isEmpty()) {
+                draft = wakeWords.joinToString(", ")
+            }
             return@LaunchedEffect
         }
-        if (normalized != wakeWord) {
+        if (normalized != wakeWords) {
             delay(600)
-            onWakeWordChange(draft)
+            onWakeWordsChange(draft)
         }
     }
 
@@ -1471,8 +1497,9 @@ private fun WakeWordCard(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Opcional y guardada en el teléfono. Si está activa, la frase debe " +
-                            "empezar exactamente por esta palabra (ej. «telefono» o «cel»).",
+                        text = "Opcional y persistente. Si está activa, la frase debe contener " +
+                            "uno de estos alias exactos como palabra completa antes del comando. " +
+                            "La escucha continua usa Modo Libre sin gramática forzada.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -1481,7 +1508,7 @@ private fun WakeWordCard(
                 Switch(
                     checked = enabled,
                     onCheckedChange = { checked ->
-                        if (checked) onWakeWordChange(draft)
+                        if (checked) onWakeWordsChange(draft)
                         onToggle(checked)
                     }
                 )
@@ -1493,23 +1520,21 @@ private fun WakeWordCard(
                 value = draft,
                 onValueChange = { draft = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Palabra de activación") },
-                placeholder = { Text("telefono") },
+                label = { Text("Palabras de activación (alias separados por coma)") },
+                placeholder = { Text("jarvis, yarvis, yarbis") },
                 supportingText = {
                     Text(
-                        when {
-                            enabled && TextNormalizer.normalizePhrase(draft).isEmpty() ->
-                                "Escribe una palabra válida (ej. telefono o cel)."
-                            enabled ->
-                                "Solo se ejecutarán frases que empiecen por «$wakeWord». " +
-                                    "En modo gramática Vosk también antepone «$wakeWord» a cada frase."
-                            else ->
-                                "Ejemplos: «telefono captura» o «cel captura». " +
-                                    "Se guarda en minúsculas y sin tildes."
+                        if (enabled && parseWakeWordsDraft(draft).isEmpty()) {
+                            "Escribe al menos un alias válido (ej. jarvis, yarvis, yarbis)."
+                        } else {
+                            "Coincidencia exacta por palabra completa (regex \\b(alias1|alias2)\\b). " +
+                                "Prohibidos prefijos, subcadenas o coincidencias difusas: " +
+                                "«jabón», «jacinto» o «jamás» se descartan."
                         }
                     )
                 },
-                singleLine = true,
+                singleLine = false,
+                maxLines = 2,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None
                 )
@@ -2290,7 +2315,7 @@ private fun VoiceKeyCard(
                 text = when {
                     hasVector && enabled -> "Huella de voz guardada · Llave de voz activa"
                     hasVector -> "Huella de voz guardada · Llave de voz desactivada"
-                    enabled -> "Sin huella de voz: graba 20 s para activar la verificación"
+                    enabled -> "Sin huella de voz: graba con la lectura guiada para activar la verificación"
                     else -> "Sin huella de voz guardada"
                 },
                 style = MaterialTheme.typography.labelMedium,
@@ -2300,52 +2325,29 @@ private fun VoiceKeyCard(
             Spacer(Modifier.height(8.dp))
             when (captureState) {
                 is VoiceKeyCaptureState.Preparing -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = colors.primary
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Preparando micrófono y pausando la escucha…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
-                        )
-                    }
+                    Text(
+                        text = "Preparando micrófono y pausando la escucha…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
                 }
 
                 is VoiceKeyCaptureState.Recording -> {
                     Text(
-                        text = "Grabando huella de voz: ${captureState.secondsLeft} s restantes",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Calibración guiada en curso: ${captureState.wordsRead} / " +
+                            "${captureState.totalWords} palabras · ${captureState.secondsLeft} s restantes",
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.primary
                     )
-                    Spacer(Modifier.height(4.dp))
+                }
+
+                is VoiceKeyCaptureState.Success -> {
                     Text(
-                        text = "Habla con normalidad o lee algunas de tus frases/comandos. Muestras capturadas: ${captureState.samples}",
+                        text = "Huella actualizada: ${captureState.wordsRead}/${captureState.totalWords} " +
+                            "palabras · ${captureState.samples} muestras.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
+                        color = colors.primary
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(colors.surfaceVariant)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(
-                                    captureState.progress.coerceIn(0f, 1f).coerceAtLeast(0.01f)
-                                )
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(colors.primary)
-                        )
-                    }
                 }
 
                 is VoiceKeyCaptureState.Error -> {
@@ -2373,7 +2375,7 @@ private fun VoiceKeyCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Grabar mi huella de voz (20 s)")
+                Text("Grabar mi huella de voz (lectura guiada)")
             }
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
@@ -2413,6 +2415,230 @@ private fun VoiceKeyCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun VoiceKeyCalibrationDialog(
+    state: VoiceKeyCaptureState,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val neonGreen = Color(0xFF00FF1A)
+    val dimGray = Color(0xFF667068)
+    val guideWords = remember {
+        VoiceKeyCalibrator.GUIDE_TEXT.split(Regex("\\s+")).filter { it.isNotBlank() }
+    }
+    var lastWordsRead by remember { mutableStateOf(0) }
+    LaunchedEffect(state) {
+        when (state) {
+            is VoiceKeyCaptureState.Recording -> lastWordsRead = state.wordsRead
+            is VoiceKeyCaptureState.Success -> lastWordsRead = state.wordsRead
+            else -> Unit
+        }
+    }
+    val busy = state is VoiceKeyCaptureState.Preparing ||
+        state is VoiceKeyCaptureState.Recording
+    val wordsRead = when (state) {
+        is VoiceKeyCaptureState.Recording -> state.wordsRead
+        is VoiceKeyCaptureState.Success -> state.wordsRead
+        else -> lastWordsRead
+    }.coerceIn(0, guideWords.size)
+
+    Dialog(
+        onDismissRequest = { if (!busy) onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 720.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        text = "Grabar mi huella de voz",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Lee en voz alta el texto guía con voz clara y natural. Las palabras se iluminarán en verde neón conforme Vosk las reconozca. Tiempo máximo: 30 s.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = colors.surfaceVariant,
+                        border = BorderStroke(1.dp, colors.outlineVariant)
+                    ) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            guideWords.forEachIndexed { index, word ->
+                                val lit = index < wordsRead
+                                Text(
+                                    text = word,
+                                    style = TextStyle(
+                                        color = if (lit) neonGreen else dimGray,
+                                        fontSize = 18.sp,
+                                        lineHeight = 24.sp,
+                                        fontWeight = if (lit) {
+                                            FontWeight.SemiBold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        shadow = if (lit) {
+                                            Shadow(
+                                                color = neonGreen.copy(alpha = 0.75f),
+                                                offset = Offset.Zero,
+                                                blurRadius = 8f
+                                            )
+                                        } else {
+                                            null
+                                        }
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    when (state) {
+                        is VoiceKeyCaptureState.Preparing -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.primary
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Preparando micrófono y pausando la escucha…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        is VoiceKeyCaptureState.Recording -> {
+                            val total = state.totalWords.coerceAtLeast(1)
+                            val ratio = state.wordsRead.toFloat() / total.toFloat()
+                            Text(
+                                text = "${state.wordsRead} / ${state.totalWords} palabras · " +
+                                    "${state.secondsLeft} s restantes · ${state.samples} muestra(s)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(ratio.coerceIn(0.01f, 1f))
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.primary)
+                                )
+                            }
+                        }
+
+                        is VoiceKeyCaptureState.Success -> {
+                            Text(
+                                text = "¡Huella de voz guardada! Leyó ${state.wordsRead}/" +
+                                    "${state.totalWords} palabras y se promediaron " +
+                                    "${state.samples} muestra(s) de voz.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        is VoiceKeyCaptureState.Error -> {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.error
+                            )
+                        }
+
+                        VoiceKeyCaptureState.Idle -> {
+                            Text(
+                                text = "Listo para comenzar la lectura guiada.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when {
+                            busy -> {
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cancelar")
+                                }
+                            }
+
+                            state is VoiceKeyCaptureState.Error -> {
+                                TextButton(onClick = onClose) {
+                                    Text("Cerrar")
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = onRetry,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Reintentar lectura")
+                                }
+                            }
+
+                            else -> {
+                                Button(
+                                    onClick = onClose,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cerrar")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

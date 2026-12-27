@@ -87,6 +87,14 @@ sealed interface VoiceKeyCaptureState {
     data class Recording(
         val progress: Float,
         val secondsLeft: Int,
+        val samples: Int,
+        val wordsRead: Int,
+        val totalWords: Int
+    ) : VoiceKeyCaptureState
+
+    data class Success(
+        val wordsRead: Int,
+        val totalWords: Int,
         val samples: Int
     ) : VoiceKeyCaptureState
 
@@ -163,8 +171,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _wakeWordEnabled = MutableStateFlow(false)
     val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
 
-    private val _wakeWord = MutableStateFlow(RecognitionModeRepository.DEFAULT_WAKE_WORD)
-    val wakeWord: StateFlow<String> = _wakeWord.asStateFlow()
+    private val _wakeWords = MutableStateFlow(RecognitionModeRepository.DEFAULT_WAKE_WORDS)
+    val wakeWords: StateFlow<List<String>> = _wakeWords.asStateFlow()
 
     private val _floatingBubbleEnabled = MutableStateFlow(false)
     val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
@@ -190,7 +198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
         val wakeWordEnabled: Boolean,
-        val wakeWord: String,
+        val wakeWords: List<String>,
         val floatingBubbleEnabled: Boolean,
         val voiceKeyEnabled: Boolean,
         val voiceKeyThreshold: Float,
@@ -225,10 +233,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 BootstrapState(
                     commands = CommandRepository.loadCommands(app),
                     slangEntries = SlangDictionaryRepository.loadEntries(app),
-                    freeMode = RecognitionModeRepository.isFreeMode(app),
+                    // La escucha continua siempre usa Modo Libre (sin gramática).
+                    freeMode = true,
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
                     wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(app),
-                    wakeWord = RecognitionModeRepository.wakeWord(app),
+                    wakeWords = RecognitionModeRepository.wakeWords(app),
                     floatingBubbleEnabled = bubbleEnabled,
                     voiceKeyEnabled = VoiceKeyRepository.isEnabled(app),
                     voiceKeyThreshold = VoiceKeyRepository.threshold(app),
@@ -237,10 +246,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _commands.value = loaded.commands
             _slangEntries.value = loaded.slangEntries
-            _freeMode.value = loaded.freeMode
+            _freeMode.value = true
             _ignoreMultimedia.value = loaded.ignoreMultimedia
             _wakeWordEnabled.value = loaded.wakeWordEnabled
-            _wakeWord.value = loaded.wakeWord
+            _wakeWords.value = loaded.wakeWords
             _floatingBubbleEnabled.value = loaded.floatingBubbleEnabled
             _voiceKeyEnabled.value = loaded.voiceKeyEnabled
             _voiceKeyThreshold.value = loaded.voiceKeyThreshold
@@ -329,8 +338,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshGrammarStats() {
         val commands = _commands.value
         val slangEntries = _slangEntries.value
-        val freeMode = _freeMode.value
-        val wakeWord = if (_wakeWordEnabled.value) _wakeWord.value else ""
+        val freeMode = true
+        val wakeWord = if (_wakeWordEnabled.value) {
+            _wakeWords.value.firstOrNull().orEmpty()
+        } else {
+            ""
+        }
         // La expansión de jerga y la serialización JSON se ejecutan en IO.
         grammarStatsJob?.cancel()
         grammarStatsJob = viewModelScope.launch {
@@ -342,20 +355,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setFreeMode(enabled: Boolean) {
-        _freeMode.value = enabled
+        // Modo Libre permanente: la escucha continua nunca usa gramática restringida.
+        _freeMode.value = true
         refreshGrammarStats()
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                RecognitionModeRepository.setFreeMode(app, enabled)
+                RecognitionModeRepository.setFreeMode(app, true)
             }
-            refreshGrammarStats()
-            showMessage(
-                if (enabled) {
-                    "Modo libre activado: Vosk escuchará sin gramática restringida."
-                } else {
-                    "Modo libre desactivado: se usará la gramática de tus comandos."
-                }
-            )
+            showMessage("El Modo Libre está siempre activo: Vosk nunca usa gramática restringida.")
         }
     }
 
@@ -384,7 +391,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             showMessage(
                 if (enabled) {
-                    "Palabra de activación activada: «${_wakeWord.value}»."
+                    "Palabra de activación activada: «${_wakeWords.value.joinToString(", ")}»."
                 } else {
                     "Palabra de activación desactivada."
                 }
@@ -392,23 +399,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Guarda la palabra normalizada y recarga la gramática con el prefijo. */
-    fun setWakeWord(raw: String) {
-        val preview = TextNormalizer.normalizePhrase(raw)
-            .ifEmpty { RecognitionModeRepository.DEFAULT_WAKE_WORD }
-        if (preview == _wakeWord.value) return
-        _wakeWord.value = preview
+    /** Guarda la lista de alias exactos normalizados (separados por coma). */
+    fun setWakeWords(raw: String) {
+        val preview = raw.split(',', ';', '\n')
+            .map { TextNormalizer.normalizePhrase(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .ifEmpty { RecognitionModeRepository.DEFAULT_WAKE_WORDS }
+        if (preview == _wakeWords.value) return
+        _wakeWords.value = preview
         refreshGrammarStats()
         viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) {
-                RecognitionModeRepository.setWakeWord(app, raw)
+                RecognitionModeRepository.setWakeWords(app, raw)
             }
-            if (_wakeWord.value != saved) {
-                _wakeWord.value = saved
+            if (_wakeWords.value != saved) {
+                _wakeWords.value = saved
                 refreshGrammarStats()
             }
             if (_wakeWordEnabled.value) {
-                showMessage("Palabra de activación guardada: «${_wakeWord.value}».")
+                showMessage(
+                    "Palabras de activación guardadas: «${saved.joinToString(", ")}»."
+                )
             }
         }
     }
@@ -505,8 +517,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Graba 20 s de voz con el Recognizer + SpeakerModel, promedia y normaliza
-     * los vectores spk y guarda la huella en SharedPreferences.
+     * Calibración guiada (teleprompter de hasta 30 s) con Recognizer +
+     * SpeakerModel: ilumina palabras leídas, promedia/normaliza los vectores
+     * spk capturados y guarda la huella en SharedPreferences.
      */
     fun captureVoiceKey() {
         if (voiceKeyCaptureJob?.isActive == true) return
@@ -552,34 +565,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     delay(150)
                 }
 
+                val totalWords = VOICE_KEY_GUIDE_WORDS.size
                 _voiceKeyCaptureState.value = VoiceKeyCaptureState.Recording(
                     progress = 0f,
-                    secondsLeft = 20,
-                    samples = 0
+                    secondsLeft = 30,
+                    samples = 0,
+                    wordsRead = 0,
+                    totalWords = totalWords
                 )
-                val vector = VoiceKeyCalibrator.capture(
+                val result = VoiceKeyCalibrator.capture(
                     context = app,
-                    durationMs = VOICE_KEY_CAPTURE_DURATION_MS
-                ) { progress, secondsLeft, samples ->
+                    maxDurationMs = VOICE_KEY_CAPTURE_DURATION_MS
+                ) { progress, secondsLeft, samples, wordsRead, total ->
                     _voiceKeyCaptureState.value = VoiceKeyCaptureState.Recording(
                         progress = progress.coerceIn(0f, 1f),
                         secondsLeft = secondsLeft,
-                        samples = samples
+                        samples = samples,
+                        wordsRead = wordsRead.coerceIn(0, total),
+                        totalWords = total
                     )
                 }
-                if (vector.isEmpty()) {
+                if (result.vector.isEmpty()) {
                     _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
                     return@launch
                 }
                 val saved = withContext(Dispatchers.IO) {
-                    VoiceKeyRepository.saveVector(app, vector)
+                    VoiceKeyRepository.saveVector(app, result.vector)
                 }
                 if (!saved) {
                     throw IllegalStateException("No se pudo guardar la huella de voz.")
                 }
                 _hasVoiceKeyVector.value = true
-                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
-                showToast("Huella de voz guardada. La Llave de voz ya puede verificar tu voz.")
+                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Success(
+                    wordsRead = result.wordsRead,
+                    totalWords = result.totalWords,
+                    samples = result.samples
+                )
+                showToast(
+                    "Huella de voz guardada (${result.wordsRead}/${result.totalWords} palabras, " +
+                        "${result.samples} muestras)."
+                )
             } catch (e: CancellationException) {
                 _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
                 throw e
@@ -593,6 +618,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startListening()
                 }
             }
+        }
+    }
+
+    fun cancelVoiceKeyCapture() {
+        voiceKeyCaptureJob?.cancel()
+        voiceKeyCaptureJob = null
+        _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
+    }
+
+    fun resetVoiceKeyCaptureState() {
+        if (_voiceKeyCaptureState.value !is VoiceKeyCaptureState.Recording &&
+            _voiceKeyCaptureState.value !is VoiceKeyCaptureState.Preparing
+        ) {
+            _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
         }
     }
 
@@ -1117,6 +1156,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     companion object {
-        private const val VOICE_KEY_CAPTURE_DURATION_MS = 20_000L
+        private const val VOICE_KEY_CAPTURE_DURATION_MS = 30_000L
+        private val VOICE_KEY_GUIDE_WORDS: List<String> = VoiceKeyCalibrator.GUIDE_TEXT
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
     }
 }

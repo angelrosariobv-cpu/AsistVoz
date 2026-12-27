@@ -2,15 +2,18 @@ package com.asistvoz.app.data
 
 import android.content.Context
 import com.asistvoz.app.audio.VoiceListenerService
+import org.json.JSONArray
 
 /**
  * Preferencias persistentes de reconocimiento:
- * - «Modo libre (sin gramática)».
+ * - «Modo libre (sin gramática)» (la escucha continua siempre usa Modo Libre).
  * - «Ignorar si hay video/música sonando» (activado por defecto).
- * - «Exigir palabra de activación» + palabra normalizada (ej. «telefono», «cel»).
+ * - «Exigir palabra de activación» + lista exacta de alias (por ejemplo
+ *   jarvis, yarvis, yarbis).
  *
- * Cualquier cambio que afecte a la gramática de Vosk incrementa
- * GrammarRevision y avisa a VoiceListenerService para recargarla en caliente.
+ * Los cambios de palabra de activación ya no recargan Vosk porque la validación
+ * exacta se hace en onResult; la gramática restringida no se usa en escucha
+ * continua.
  */
 object RecognitionModeRepository {
 
@@ -20,8 +23,10 @@ object RecognitionModeRepository {
     private const val KEY_IGNORE_MULTIMEDIA = "ignore_multimedia"
     private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     private const val KEY_WAKE_WORD = "wake_word"
+    private const val KEY_WAKE_WORDS = "wake_words_v2"
     private const val KEY_FLOATING_BUBBLE = "floating_bubble_enabled"
-    const val DEFAULT_WAKE_WORD = "telefono"
+    const val DEFAULT_WAKE_WORD = "jarvis"
+    val DEFAULT_WAKE_WORDS: List<String> = listOf("jarvis", "yarvis", "yarbis")
 
     private fun prefs(context: Context) = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -55,33 +60,68 @@ object RecognitionModeRepository {
     fun isWakeWordEnabled(context: Context): Boolean = prefs(context)
         .getBoolean(KEY_WAKE_WORD_ENABLED, false)
 
-    /** Palabra normalizada (minúsculas, sin tildes ni puntuación). */
-    fun wakeWord(context: Context): String {
-        val raw = prefs(context).getString(KEY_WAKE_WORD, DEFAULT_WAKE_WORD)
-            ?: DEFAULT_WAKE_WORD
-        return TextNormalizer.normalizePhrase(raw).ifEmpty { DEFAULT_WAKE_WORD }
+    /** Palabra principal normalizada (primer alias configurado). */
+    fun wakeWord(context: Context): String =
+        wakeWords(context).firstOrNull() ?: DEFAULT_WAKE_WORD
+
+    /**
+     * Lista normalizada de alias exactos de la palabra de activación.
+     * Admite el formato nuevo JSON (v2) y el valor único legado.
+     */
+    fun wakeWords(context: Context): List<String> {
+        val p = prefs(context)
+        val rawNew = p.getString(KEY_WAKE_WORDS, null)
+        if (!rawNew.isNullOrBlank()) {
+            val parsed = runCatching {
+                val array = JSONArray(rawNew)
+                buildList {
+                    for (i in 0 until array.length()) {
+                        val normalized = TextNormalizer.normalizePhrase(array.optString(i))
+                        if (normalized.isNotEmpty() && normalized !in this) add(normalized)
+                    }
+                }
+            }.getOrNull()
+            if (!parsed.isNullOrEmpty()) return parsed
+        }
+        val legacy = p.getString(KEY_WAKE_WORD, null)
+        if (!legacy.isNullOrBlank()) {
+            val parsed = parseWakeWords(legacy)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return DEFAULT_WAKE_WORDS
     }
 
     fun setWakeWordEnabled(context: Context, enabled: Boolean): Boolean {
         val appContext = context.applicationContext
         prefs(appContext).edit()
             .putBoolean(KEY_WAKE_WORD_ENABLED, enabled)
-            .commit()
-        GrammarRevision.bump(appContext)
-        VoiceListenerService.notifyGrammarChanged(appContext)
+            .apply()
+        // La validación exacta se hace en onResult con la lista fresca:
+        // no hace falta recrear el Recognizer en Modo Libre.
         return enabled
     }
 
-    /** Guarda la palabra normalizada; si queda vacía usa [DEFAULT_WAKE_WORD]. */
-    fun setWakeWord(context: Context, raw: String): String {
-        val appContext = context.applicationContext
-        val normalized = TextNormalizer.normalizePhrase(raw).ifEmpty { DEFAULT_WAKE_WORD }
-        prefs(appContext).edit()
-            .putString(KEY_WAKE_WORD, normalized)
-            .commit()
-        GrammarRevision.bump(appContext)
-        VoiceListenerService.notifyGrammarChanged(appContext)
-        return normalized
+    /** Guarda una o varias palabras/alias separados por coma, punto y coma o salto de línea. */
+    fun setWakeWords(context: Context, raw: String): List<String> {
+        val words = parseWakeWords(raw).ifEmpty { DEFAULT_WAKE_WORDS }
+        val array = JSONArray()
+        words.forEach { array.put(it) }
+        prefs(context).edit()
+            .putString(KEY_WAKE_WORDS, array.toString())
+            .putString(KEY_WAKE_WORD, words.first())
+            .apply()
+        return words
+    }
+
+    /** Compatibilidad: guarda una lista (o un único alias) y devuelve el principal. */
+    fun setWakeWord(context: Context, raw: String): String =
+        setWakeWords(context, raw).firstOrNull() ?: DEFAULT_WAKE_WORD
+
+    private fun parseWakeWords(raw: String): List<String> {
+        return raw.split(',', ';', '\n')
+            .map { TextNormalizer.normalizePhrase(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 
     /** Burbuja flotante verde neón (requiere SYSTEM_ALERT_WINDOW). */
