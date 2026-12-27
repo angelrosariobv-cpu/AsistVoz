@@ -361,7 +361,8 @@ internal fun ActionValueInput(
             ActionType.BAJAR_VOLUMEN,
             ActionType.MUSICA_ANTERIOR,
             ActionType.MUSICA_PLAY_PAUSA,
-            ActionType.MUSICA_SIGUIENTE -> {
+            ActionType.MUSICA_SIGUIENTE,
+            ActionType.ENCENDER_PANTALLA -> {
                 Text(
                     text = "Esta acción no necesita más datos: solo di la frase para ejecutarla.",
                     style = MaterialTheme.typography.bodySmall,

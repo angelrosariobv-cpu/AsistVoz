@@ -139,6 +139,7 @@ fun CommandEditorDialog(
         val finalValue: String = when (action) {
             ActionType.LINTERNA_ON,
             ActionType.LINTERNA_OFF,
+            ActionType.ENCENDER_PANTALLA,
             ActionType.BLOQUEAR_PANTALLA,
             ActionType.MENU_APAGADO,
             ActionType.MODO_SILENCIO,

@@ -33,6 +33,7 @@ enum class ActionType(val title: String, val description: String) {
     ALARMA("Alarma", "Programa una alarma a la hora indicada"),
 
     // Sistema y pantalla
+    ENCENDER_PANTALLA("Encender pantalla", "Despierta la pantalla con un wake lock temporal de 3 s"),
     BLOQUEAR_PANTALLA("Bloquear pantalla", "Bloquea la pantalla (requiere accesibilidad)"),
     MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar"),
     CAPTURA_PANTALLA("Captura de pantalla", "Toma una captura de pantalla (requiere accesibilidad)"),

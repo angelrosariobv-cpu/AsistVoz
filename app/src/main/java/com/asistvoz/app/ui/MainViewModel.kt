@@ -18,6 +18,7 @@ import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.ModelInstaller
+import com.asistvoz.app.audio.VoiceKeyCalibrator
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
@@ -32,6 +33,7 @@ import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.data.VoiceKeyRepository
 import com.asistvoz.app.data.buildGrammarPreview
 import com.asistvoz.app.update.AppUpdater
 import com.asistvoz.app.update.UpdateCheckResult
@@ -76,6 +78,19 @@ sealed interface AliasCaptureState {
     data class Recording(val progress: Float) : AliasCaptureState
     data class Success(val alias: String) : AliasCaptureState
     data class Error(val message: String) : AliasCaptureState
+}
+
+/** Estado de la calibración de 20 s de la huella de voz (Llave de voz). */
+sealed interface VoiceKeyCaptureState {
+    data object Idle : VoiceKeyCaptureState
+    data object Preparing : VoiceKeyCaptureState
+    data class Recording(
+        val progress: Float,
+        val secondsLeft: Int,
+        val samples: Int
+    ) : VoiceKeyCaptureState
+
+    data class Error(val message: String) : VoiceKeyCaptureState
 }
 
 /** Resumen del respaldo leído a la espera de elegir Combinar o Reemplazar. */
@@ -154,6 +169,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _floatingBubbleEnabled = MutableStateFlow(false)
     val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
 
+    // ---------- Llave de voz (verificación de locutor) ----------
+    private val _voiceKeyEnabled = MutableStateFlow(false)
+    val voiceKeyEnabled: StateFlow<Boolean> = _voiceKeyEnabled.asStateFlow()
+
+    private val _voiceKeyThreshold = MutableStateFlow(VoiceKeyRepository.DEFAULT_THRESHOLD)
+    val voiceKeyThreshold: StateFlow<Float> = _voiceKeyThreshold.asStateFlow()
+
+    private val _hasVoiceKeyVector = MutableStateFlow(false)
+    val hasVoiceKeyVector: StateFlow<Boolean> = _hasVoiceKeyVector.asStateFlow()
+
+    private val _voiceKeyCaptureState =
+        MutableStateFlow<VoiceKeyCaptureState>(VoiceKeyCaptureState.Idle)
+    val voiceKeyCaptureState: StateFlow<VoiceKeyCaptureState> = _voiceKeyCaptureState.asStateFlow()
+    private var voiceKeyCaptureJob: Job? = null
+
     private data class BootstrapState(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
@@ -161,7 +191,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ignoreMultimedia: Boolean,
         val wakeWordEnabled: Boolean,
         val wakeWord: String,
-        val floatingBubbleEnabled: Boolean
+        val floatingBubbleEnabled: Boolean,
+        val voiceKeyEnabled: Boolean,
+        val voiceKeyThreshold: Float,
+        val hasVoiceKeyVector: Boolean
     )
 
     private data class ImportApplyResult(
@@ -196,7 +229,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
                     wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(app),
                     wakeWord = RecognitionModeRepository.wakeWord(app),
-                    floatingBubbleEnabled = bubbleEnabled
+                    floatingBubbleEnabled = bubbleEnabled,
+                    voiceKeyEnabled = VoiceKeyRepository.isEnabled(app),
+                    voiceKeyThreshold = VoiceKeyRepository.threshold(app),
+                    hasVoiceKeyVector = VoiceKeyRepository.hasVector(app)
                 )
             }
             _commands.value = loaded.commands
@@ -206,6 +242,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _wakeWordEnabled.value = loaded.wakeWordEnabled
             _wakeWord.value = loaded.wakeWord
             _floatingBubbleEnabled.value = loaded.floatingBubbleEnabled
+            _voiceKeyEnabled.value = loaded.voiceKeyEnabled
+            _voiceKeyThreshold.value = loaded.voiceKeyThreshold
+            _hasVoiceKeyVector.value = loaded.hasVoiceKeyVector
             if (loaded.floatingBubbleEnabled) {
                 FloatingButtonService.start(app)
             }
@@ -440,6 +479,120 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!stopped) {
             VoiceStateStore.setRepeating(false)
             showToast("No hay ningún bucle activo.")
+        }
+    }
+
+    // ======================= Llave de voz =======================
+
+    fun setVoiceKeyEnabled(enabled: Boolean) {
+        _voiceKeyEnabled.value = enabled
+        VoiceKeyRepository.setEnabled(app, enabled)
+        if (enabled && !_hasVoiceKeyVector.value) {
+            showMessage(
+                "Llave de voz activada. Graba tu huella de voz (20 s) para que pueda verificar tu voz."
+            )
+        }
+    }
+
+    fun setVoiceKeyThreshold(value: Float) {
+        _voiceKeyThreshold.value = VoiceKeyRepository.setThreshold(app, value)
+    }
+
+    fun clearVoiceKeyVector() {
+        VoiceKeyRepository.clearVector(app)
+        _hasVoiceKeyVector.value = false
+        showToast("Huella de voz borrada. Puedes recalibrarla cuando quieras.")
+    }
+
+    /**
+     * Graba 20 s de voz con el Recognizer + SpeakerModel, promedia y normaliza
+     * los vectores spk y guarda la huella en SharedPreferences.
+     */
+    fun captureVoiceKey() {
+        if (voiceKeyCaptureJob?.isActive == true) return
+        voiceKeyCaptureJob = viewModelScope.launch {
+            _voiceKeyCaptureState.value = VoiceKeyCaptureState.Preparing
+            var pausedService = false
+            val wasListening = VoiceStateStore.state.value.isActive ||
+                VoiceListenerService.isSessionRunning()
+            try {
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    val message =
+                        "Se necesita el permiso de micrófono para grabar tu huella de voz."
+                    _voiceKeyCaptureState.value = VoiceKeyCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+                if (!_modelState.value.isReady) {
+                    val message =
+                        "El modelo de voz o de locutor aún no está listo. Espera a que termine la carga."
+                    _voiceKeyCaptureState.value = VoiceKeyCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+
+                if (wasListening) {
+                    pausedService = true
+                    stopListening()
+                    val deadline = SystemClock.elapsedRealtime() + 5000L
+                    while (VoiceListenerService.isSessionRunning() &&
+                        SystemClock.elapsedRealtime() < deadline
+                    ) {
+                        delay(50)
+                    }
+                    if (VoiceListenerService.isSessionRunning()) {
+                        val message = "No se pudo pausar la escucha. Inténtalo de nuevo."
+                        _voiceKeyCaptureState.value = VoiceKeyCaptureState.Error(message)
+                        showToast(message)
+                        return@launch
+                    }
+                    // Margen para que el AudioRecord del servicio termine de liberarse.
+                    delay(150)
+                }
+
+                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Recording(
+                    progress = 0f,
+                    secondsLeft = 20,
+                    samples = 0
+                )
+                val vector = VoiceKeyCalibrator.capture(
+                    context = app,
+                    durationMs = VOICE_KEY_CAPTURE_DURATION_MS
+                ) { progress, secondsLeft, samples ->
+                    _voiceKeyCaptureState.value = VoiceKeyCaptureState.Recording(
+                        progress = progress.coerceIn(0f, 1f),
+                        secondsLeft = secondsLeft,
+                        samples = samples
+                    )
+                }
+                if (vector.isEmpty()) {
+                    _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
+                    return@launch
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    VoiceKeyRepository.saveVector(app, vector)
+                }
+                if (!saved) {
+                    throw IllegalStateException("No se pudo guardar la huella de voz.")
+                }
+                _hasVoiceKeyVector.value = true
+                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
+                showToast("Huella de voz guardada. La Llave de voz ya puede verificar tu voz.")
+            } catch (e: CancellationException) {
+                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo grabar tu huella de voz."
+                _voiceKeyCaptureState.value = VoiceKeyCaptureState.Error(message)
+                showToast(message)
+            } finally {
+                if (pausedService) {
+                    startListening()
+                }
+            }
         }
     }
 
@@ -961,5 +1114,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (detail?.let { d -> ": $d" } ?: ".")
             )
         }
+    }
+
+    companion object {
+        private const val VOICE_KEY_CAPTURE_DURATION_MS = 20_000L
     }
 }

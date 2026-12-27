@@ -34,8 +34,10 @@ import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
+import com.asistvoz.app.data.SpeakerKeyMath
 import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
+import com.asistvoz.app.data.VoiceKeyRepository
 import com.asistvoz.app.data.buildAliasDescriptions
 import com.asistvoz.app.data.buildExpandedCommandMap
 import com.asistvoz.app.data.buildGrammarFromLookup
@@ -56,6 +58,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 /**
  * Servicio en primer plano que escucha comandos de voz con Vosk de forma
@@ -560,6 +563,17 @@ class VoiceListenerService : Service() {
                 Recognizer(model, SAMPLE_RATE.toFloat(), snapshot.grammarJson)
             }
         }
+        // Activa el modelo de locutor (instancia única compartida) para que
+        // cada resultado de Vosk incluya el vector x-vector «spk».
+        val speakerModel = runCatching { SpeakerModelHolder.get(applicationContext) }
+            .onFailure {
+                Log.w(LOG_TAG, "No se pudo cargar el modelo de locutor para la Llave de voz", it)
+            }
+            .getOrNull()
+        if (speakerModel != null) {
+            runCatching { recognizer.setSpeakerModel(speakerModel) }
+                .onFailure { Log.w(LOG_TAG, "No se pudo activar SpeakerModel en Recognizer", it) }
+        }
         val speech = try {
             Log.d(
                 LOG_TAG,
@@ -863,7 +877,9 @@ class VoiceListenerService : Service() {
         override fun onResult(hypothesis: String) {
             postToWorker {
                 if (generation != sessionGeneration) return@postToWorker
-                processFinalText(parseTextField(hypothesis, "text"))
+                val rawText = parseTextField(hypothesis, "text")
+                val speakerVector = parseSpeakerVector(hypothesis)
+                processFinalText(rawText, speakerVector)
             }
         }
 
@@ -910,7 +926,7 @@ class VoiceListenerService : Service() {
      * 7. Anti-rebote global de 1.5 s desde el último comando ejecutado, más el
      *    enfriamiento de 2 s por acción.
      */
-    private fun processFinalText(rawText: String) {
+    private fun processFinalText(rawText: String, speakerVector: FloatArray?) {
         lastPartialUiMs = 0L
         lastPartialUiText = ""
         val display = displayText(rawText)
@@ -1035,6 +1051,44 @@ class VoiceListenerService : Service() {
             return
         }
 
+        // Llave de voz: si está activa y hay huella guardada, valida el locutor
+        // antes de ejecutar cualquier comando mediante similitud coseno.
+        var voiceSimilarityPercent: Int? = null
+        if (VoiceKeyRepository.isEnabled(appContext)) {
+            val storedVector = VoiceKeyRepository.loadVector(appContext)
+            if (storedVector != null) {
+                if (speakerVector == null || speakerVector.isEmpty()) {
+                    VoiceStateStore.setAliasMatch("")
+                    VoiceStateStore.setNoMatchMessage("Ignorado: no se pudo verificar tu voz")
+                    Log.d(
+                        LOG_TAG,
+                        "Llave de voz: resultado sin vector spk; comando ignorado"
+                    )
+                    return
+                }
+                val similarity = SpeakerKeyMath.cosineSimilarity(speakerVector, storedVector)
+                val percent = (similarity.coerceIn(0f, 1f) * 100f).roundToInt()
+                val threshold = VoiceKeyRepository.threshold(appContext)
+                if (similarity < threshold) {
+                    VoiceStateStore.setAliasMatch("")
+                    VoiceStateStore.setNoMatchMessage(
+                        "Ignorado: no coincide tu voz (similitud: $percent%)"
+                    )
+                    Log.d(
+                        LOG_TAG,
+                        "Llave de voz: ignorado por baja similitud " +
+                            "(similitud=$similarity, umbral=$threshold, frase=«$effectiveText»)"
+                    )
+                    return
+                }
+                voiceSimilarityPercent = percent
+                Log.d(
+                    LOG_TAG,
+                    "Llave de voz: verificada (similitud=$similarity, umbral=$threshold, $percent%)"
+                )
+            }
+        }
+
         lastExecutionTimeMs = now
         lastExecutionByAction[command.action] = now
         VoiceStateStore.setNoMatchMessage("")
@@ -1051,7 +1105,15 @@ class VoiceListenerService : Service() {
         }
         VoiceStateStore.setAliasMatch(aliasDescription)
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
-        VoiceStateStore.setActionFeedback(feedback)
+        val voiceNotice = voiceSimilarityPercent?.let {
+            "Voz verificada (similitud: $it%)"
+        }
+        if (voiceNotice != null) {
+            VoiceStateStore.setNoMatchMessage(voiceNotice)
+            VoiceStateStore.setActionFeedback("$feedback · $voiceNotice")
+        } else {
+            VoiceStateStore.setActionFeedback(feedback)
+        }
     }
 
     /**
@@ -1090,6 +1152,20 @@ class VoiceListenerService : Service() {
 
     private fun parseTextField(json: String, key: String): String =
         runCatching { JSONObject(json).optString(key, "") }.getOrDefault("").trim()
+
+    /** Extrae el vector x-vector «spk» del resultado JSON de Vosk si existe. */
+    private fun parseSpeakerVector(json: String): FloatArray? {
+        val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
+        val array = obj.optJSONArray("spk") ?: return null
+        if (array.length() == 0) return null
+        val out = FloatArray(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.optDouble(i, Double.NaN)
+            if (value.isNaN() || value.isInfinite()) return null
+            out[i] = value.toFloat()
+        }
+        return out
+    }
 
     private fun displayText(raw: String): String {
         val cleaned = raw.trim()

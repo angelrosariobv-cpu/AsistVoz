@@ -67,6 +67,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -108,6 +109,8 @@ import com.asistvoz.app.ui.theme.neonGlow
 import com.asistvoz.app.update.AppUpdater
 import kotlinx.coroutines.delay
 import org.json.JSONArray
+import java.util.Locale
+import kotlin.math.roundToInt
 
 private enum class MainSection {
     COMMANDS,
@@ -145,6 +148,10 @@ fun MainScreen(viewModel: MainViewModel) {
     val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
     val wakeWord by viewModel.wakeWord.collectAsStateWithLifecycle()
     val floatingBubbleEnabled by viewModel.floatingBubbleEnabled.collectAsStateWithLifecycle()
+    val voiceKeyEnabled by viewModel.voiceKeyEnabled.collectAsStateWithLifecycle()
+    val voiceKeyThreshold by viewModel.voiceKeyThreshold.collectAsStateWithLifecycle()
+    val hasVoiceKeyVector by viewModel.hasVoiceKeyVector.collectAsStateWithLifecycle()
+    val voiceKeyCaptureState by viewModel.voiceKeyCaptureState.collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -577,6 +584,19 @@ fun MainScreen(viewModel: MainViewModel) {
                         wakeWord = wakeWord,
                         onToggle = { viewModel.setWakeWordEnabled(it) },
                         onWakeWordChange = { viewModel.setWakeWord(it) }
+                    )
+                }
+
+                item {
+                    VoiceKeyCard(
+                        enabled = voiceKeyEnabled,
+                        threshold = voiceKeyThreshold,
+                        hasVector = hasVoiceKeyVector,
+                        captureState = voiceKeyCaptureState,
+                        onToggle = { viewModel.setVoiceKeyEnabled(it) },
+                        onThresholdChange = { viewModel.setVoiceKeyThreshold(it) },
+                        onCapture = { viewModel.captureVoiceKey() },
+                        onClear = { viewModel.clearVoiceKeyVector() }
                     )
                 }
 
@@ -2205,6 +2225,194 @@ private fun LoopStopBanner(onStop: () -> Unit) {
                 Spacer(Modifier.width(6.dp))
                 Text("Detener bucle")
             }
+        }
+    }
+}
+
+@Composable
+private fun VoiceKeyCard(
+    enabled: Boolean,
+    threshold: Float,
+    hasVector: Boolean,
+    captureState: VoiceKeyCaptureState,
+    onToggle: (Boolean) -> Unit,
+    onThresholdChange: (Float) -> Unit,
+    onCapture: () -> Unit,
+    onClear: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    var thresholdDraft by remember { mutableStateOf(threshold) }
+    LaunchedEffect(threshold) {
+        if (thresholdDraft != threshold) thresholdDraft = threshold
+    }
+    val isRecording = captureState is VoiceKeyCaptureState.Recording ||
+        captureState is VoiceKeyCaptureState.Preparing
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Solo responder a mi voz (Llave de voz)",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Verificación de locutor 100 % offline con vosk-model-spk-0.4. Compara la similitud de tu voz antes de ejecutar comandos.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = when {
+                    hasVector && enabled -> "Huella de voz guardada · Llave de voz activa"
+                    hasVector -> "Huella de voz guardada · Llave de voz desactivada"
+                    enabled -> "Sin huella de voz: graba 20 s para activar la verificación"
+                    else -> "Sin huella de voz guardada"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled && !hasVector) colors.error else colors.primary
+            )
+
+            Spacer(Modifier.height(8.dp))
+            when (captureState) {
+                is VoiceKeyCaptureState.Preparing -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Preparando micrófono y pausando la escucha…",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                }
+
+                is VoiceKeyCaptureState.Recording -> {
+                    Text(
+                        text = "Grabando huella de voz: ${captureState.secondsLeft} s restantes",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Habla con normalidad o lee algunas de tus frases/comandos. Muestras capturadas: ${captureState.samples}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(colors.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(
+                                    captureState.progress.coerceIn(0f, 1f).coerceAtLeast(0.01f)
+                                )
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(colors.primary)
+                        )
+                    }
+                }
+
+                is VoiceKeyCaptureState.Error -> {
+                    Text(
+                        text = captureState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                }
+
+                VoiceKeyCaptureState.Idle -> Unit
+            }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onCapture,
+                enabled = !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Grabar mi huella de voz (20 s)")
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onClear,
+                enabled = hasVector && !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Borrar huella de voz")
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Sensibilidad / Umbral de similitud: " +
+                    String.format(Locale.US, "%.2f", thresholdDraft) +
+                    " (${(thresholdDraft * 100f).roundToInt()} %)",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+            Slider(
+                value = thresholdDraft,
+                onValueChange = { thresholdDraft = it.coerceIn(0.40f, 0.85f) },
+                onValueChangeFinished = { onThresholdChange(thresholdDraft) },
+                valueRange = 0.40f..0.85f,
+                steps = 8
+            )
+            Text(
+                text = "Más bajo = más permisivo; más alto = más estricto. Por defecto 0.65. Ajústalo si tu voz es rechazada o si acepta a otras personas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
         }
     }
 }

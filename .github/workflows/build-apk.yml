@@ -41,6 +41,24 @@ jobs:
           test -s app/src/main/assets/model-es/graph/Gr.fst
           du -sh app/src/main/assets/model-es
 
+      - name: Download Vosk speaker model (Llave de voz)
+        run: |
+          set -euo pipefail
+          if [[ ! -s app/src/main/assets/vosk-model-spk-0.4/final.ext.raw ]]; then
+            curl -fL --retry 3 --retry-delay 2 \
+              -o /tmp/vosk-model-spk-0.4.zip \
+              https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip
+            rm -rf /tmp/vosk-spk app/src/main/assets/vosk-model-spk-0.4
+            mkdir -p /tmp/vosk-spk app/src/main/assets/vosk-model-spk-0.4
+            unzip -q /tmp/vosk-model-spk-0.4.zip -d /tmp/vosk-spk
+            cp -a /tmp/vosk-spk/vosk-model-spk-0.4/. app/src/main/assets/vosk-model-spk-0.4/
+          fi
+          test -s app/src/main/assets/vosk-model-spk-0.4/final.ext.raw
+          test -s app/src/main/assets/vosk-model-spk-0.4/mean.vec
+          test -s app/src/main/assets/vosk-model-spk-0.4/transform.mat
+          test -s app/src/main/assets/vosk-model-spk-0.4/mfcc.conf
+          du -sh app/src/main/assets/vosk-model-spk-0.4
+
       - name: Determine version
         id: version
         run: |
@@ -97,6 +115,7 @@ jobs:
           APKSIGNER="$(find "${ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK"
           unzip -l "$APK" | grep -q 'assets/model-es/am/final.mdl'
+          unzip -l "$APK" | grep -q 'assets/vosk-model-spk-0.4/final.ext.raw'
           cp "$APK" AsistVoz.apk
           ls -lh AsistVoz.apk
 

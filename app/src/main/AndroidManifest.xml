@@ -22,6 +22,9 @@
     <!-- Vibración corta al iniciar y finalizar la escucha rápida (Tile / notificación) -->
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Encender la pantalla con un wake lock temporal (ENCENDER_PANTALLA) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- Linterna (el flash se controla con CameraManager.setTorchMode) -->
     <uses-feature
         android:name="android.hardware.camera.flash"

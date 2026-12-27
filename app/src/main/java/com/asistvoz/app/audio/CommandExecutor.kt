@@ -17,6 +17,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.MediaStore
@@ -121,6 +122,7 @@ class CommandExecutor(context: Context) {
                 )
                 ActionType.TEMPORIZADOR -> startTimer(value)
                 ActionType.ALARMA -> setAlarm(value)
+                ActionType.ENCENDER_PANTALLA -> wakeScreen()
                 ActionType.BLOQUEAR_PANTALLA -> lockScreen()
                 ActionType.MENU_APAGADO -> openPowerMenu()
                 ActionType.CAPTURA_PANTALLA -> captureScreen()
@@ -697,6 +699,35 @@ class CommandExecutor(context: Context) {
     }
 
     // ------------------------------------------------------------ Accesibilidad
+
+    /**
+     * Despierta la pantalla con un wake lock temporal de 3 s que se libera
+     * automáticamente con acquire(3000L).
+     */
+    private fun wakeScreen(): String {
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return "Este dispositivo no tiene servicio de energía."
+        return try {
+            @Suppress("DEPRECATION")
+            val wakeLock = powerManager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "AsistVoz::WakeScreen"
+            )
+            wakeLock.acquire(3000L)
+            "Encendiendo pantalla…"
+        } catch (e: SecurityException) {
+            val message = "No se pudo encender la pantalla: falta el permiso WAKE_LOCK."
+            showToast(message)
+            message
+        } catch (e: Exception) {
+            val message = "No se pudo encender la pantalla: " +
+                (e.message?.takeIf { it.isNotBlank() } ?: "error desconocido.")
+            showToast(message)
+            message
+        }
+    }
 
     private fun lockScreen(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {

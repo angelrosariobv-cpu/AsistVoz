@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.MacroStep
@@ -74,6 +75,7 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.TEMPORIZADOR,
     ActionType.ALARMA -> ActionCategory.TIEMPO
 
+    ActionType.ENCENDER_PANTALLA,
     ActionType.BLOQUEAR_PANTALLA,
     ActionType.MENU_APAGADO,
     ActionType.CAPTURA_PANTALLA,
@@ -97,6 +99,7 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.ABRIR_URL -> "Abrir página web / enlace"
     ActionType.REPRODUCIR_AUDIO -> "Reproducir un audio"
     ActionType.BUSCAR_MUSICA -> "Buscar música"
+    ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -129,6 +132,7 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.ABRIR_URL -> "Abre una página web o enlace (YouTube Music, etc.)"
     ActionType.REPRODUCIR_AUDIO -> "Reproduce un MP3 o WAV de tu teléfono"
     ActionType.BUSCAR_MUSICA -> "Busca y reproduce una canción o playlist"
+    ActionType.ENCENDER_PANTALLA -> "Despierta la pantalla con un wake lock temporal de 3 s"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquea la pantalla (requiere accesibilidad)"
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
     ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
@@ -161,6 +165,7 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.ABRIR_URL -> Icons.Default.Language
     ActionType.REPRODUCIR_AUDIO -> Icons.Default.MusicNote
     ActionType.BUSCAR_MUSICA -> Icons.Default.Search
+    ActionType.ENCENDER_PANTALLA -> Icons.Default.WbSunny
     ActionType.BLOQUEAR_PANTALLA -> Icons.Default.Lock
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
     ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
@@ -283,6 +288,7 @@ internal fun actionStepSummary(
     ActionType.MUSICA_ANTERIOR -> "Canción anterior"
     ActionType.MUSICA_PLAY_PAUSA -> "Reproducir / pausar música"
     ActionType.MUSICA_SIGUIENTE -> "Siguiente canción"
+    ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -298,6 +304,7 @@ internal fun actionValueSummary(
     val base = when (command.action) {
         ActionType.LINTERNA_ON,
         ActionType.LINTERNA_OFF,
+        ActionType.ENCENDER_PANTALLA,
         ActionType.BLOQUEAR_PANTALLA,
         ActionType.MENU_APAGADO,
         ActionType.CAPTURA_PANTALLA,
