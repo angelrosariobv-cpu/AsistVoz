@@ -940,12 +940,37 @@ class VoiceListenerService : Service() {
             VoiceStateStore.setLastPhrase("[unk]")
             VoiceStateStore.setAliasMatch("")
             VoiceStateStore.setNoMatchMessage("")
+            VoiceStateStore.setVoiceSimilarity(null)
             return
         }
 
         VoiceStateStore.setLastPhrase(display)
 
         val appContext = applicationContext
+        // Llave de voz: calcula la máxima similitud coseno contra los centroides
+        // guardados (3 textos + promedio global) en cada resultado para mostrar
+        // siempre el porcentaje en Última frase detectada.
+        val voiceKeyActive = VoiceKeyRepository.isEnabled(appContext)
+        val storedVoiceVectors = if (voiceKeyActive) {
+            VoiceKeyRepository.loadVectors(appContext)
+        } else {
+            emptyList()
+        }
+        var voiceSimilarity: Float? = null
+        var voiceSimilarityPercent: Int? = null
+        if (storedVoiceVectors.isNotEmpty() &&
+            speakerVector != null &&
+            speakerVector.isNotEmpty()
+        ) {
+            val maxSimilarity = SpeakerKeyMath.maxCosineSimilarity(
+                speakerVector,
+                storedVoiceVectors
+            )
+            voiceSimilarity = maxSimilarity
+            voiceSimilarityPercent = (maxSimilarity.coerceIn(0f, 1f) * 100f).roundToInt()
+        }
+        VoiceStateStore.setVoiceSimilarity(voiceSimilarityPercent)
+
         val now = SystemClock.elapsedRealtime()
         if (priorityActive && now > priorityUntilMs) {
             // El timeout programado puede retrasarse; cerramos el modo rápido aquí.
@@ -953,16 +978,18 @@ class VoiceListenerService : Service() {
         }
         val inPriority = priorityActive && now <= priorityUntilMs
 
-        // Validación estricta de la palabra de activación: solo alias exactos
-        // configurados por el usuario, como palabra(s) completa(s). Nunca
-        // prefijos, subcadenas ni similitud difusa.
+        // Validación estricta de la palabra de activación: usa SOLO las
+        // variantes entrenadas si existen; si no, los alias manuales. Coincidencia
+        // exacta por palabra(s) completa(s), nunca prefijos/subcadenas/difusas.
         val wakeEnabled = RecognitionModeRepository.isWakeWordEnabled(appContext)
         val wakeAliases = if (wakeEnabled) {
-            RecognitionModeRepository.wakeWords(appContext)
+            RecognitionModeRepository.effectiveWakeWords(appContext)
         } else {
             emptyList()
         }
-        val wakeLabel = wakeAliases.firstOrNull() ?: RecognitionModeRepository.wakeWord(appContext)
+        val wakeLabel = wakeAliases.firstOrNull()
+            ?: RecognitionModeRepository.effectiveWakeWords(appContext).firstOrNull()
+            ?: RecognitionModeRepository.DEFAULT_WAKE_WORD
         var wakeMatchedLabel: String? = null
         var effectiveText = normalized
 
@@ -1065,47 +1092,42 @@ class VoiceListenerService : Service() {
             return
         }
 
-        // Llave de voz: doble filtro. Si está activa y hay huella guardada,
-        // valida el locutor antes de ejecutar cualquier comando.
+        // Llave de voz: doble filtro. Si está activa y hay vectores guardados,
+        // exige que la máxima similitud coseno alcance el umbral configurado.
         val ignoredPrefix = if (wakeMatchedLabel != null) {
             "Ignorado ('$wakeMatchedLabel'): "
         } else {
             "Ignorado: "
         }
-        var voiceSimilarityPercent: Int? = null
-        if (VoiceKeyRepository.isEnabled(appContext)) {
-            val storedVector = VoiceKeyRepository.loadVector(appContext)
-            if (storedVector != null) {
-                if (speakerVector == null || speakerVector.isEmpty()) {
-                    VoiceStateStore.setAliasMatch("")
-                    VoiceStateStore.setNoMatchMessage("${ignoredPrefix}no se pudo verificar tu voz")
-                    Log.d(
-                        LOG_TAG,
-                        "Llave de voz: resultado sin vector spk; comando ignorado"
-                    )
-                    return
-                }
-                val similarity = SpeakerKeyMath.cosineSimilarity(speakerVector, storedVector)
-                val percent = (similarity.coerceIn(0f, 1f) * 100f).roundToInt()
-                val threshold = VoiceKeyRepository.threshold(appContext)
-                if (similarity < threshold) {
-                    VoiceStateStore.setAliasMatch("")
-                    VoiceStateStore.setNoMatchMessage(
-                        "${ignoredPrefix}no coincide tu voz ($percent%)"
-                    )
-                    Log.d(
-                        LOG_TAG,
-                        "Llave de voz: ignorado por baja similitud " +
-                            "(similitud=$similarity, umbral=$threshold, frase=«$effectiveText»)"
-                    )
-                    return
-                }
-                voiceSimilarityPercent = percent
+        if (voiceKeyActive && storedVoiceVectors.isNotEmpty()) {
+            val similarity = voiceSimilarity
+            if (speakerVector == null || speakerVector.isEmpty() || similarity == null) {
+                VoiceStateStore.setAliasMatch("")
+                VoiceStateStore.setNoMatchMessage("${ignoredPrefix}no se pudo verificar tu voz")
                 Log.d(
                     LOG_TAG,
-                    "Llave de voz: verificada (similitud=$similarity, umbral=$threshold, $percent%)"
+                    "Llave de voz: resultado sin vector spk; comando ignorado"
                 )
+                return
             }
+            val percent = voiceSimilarityPercent ?: 0
+            val threshold = VoiceKeyRepository.threshold(appContext)
+            if (similarity < threshold) {
+                VoiceStateStore.setAliasMatch("")
+                VoiceStateStore.setNoMatchMessage(
+                    "${ignoredPrefix}no coincide tu voz ($percent%)"
+                )
+                Log.d(
+                    LOG_TAG,
+                    "Llave de voz: ignorado por baja similitud " +
+                        "(maxSimilitud=$similarity, umbral=$threshold, frase=«$effectiveText»)"
+                )
+                return
+            }
+            Log.d(
+                LOG_TAG,
+                "Llave de voz: verificada (maxSimilitud=$similarity, umbral=$threshold, $percent%)"
+            )
         }
 
         lastExecutionTimeMs = now

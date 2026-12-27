@@ -24,6 +24,7 @@ object RecognitionModeRepository {
     private const val KEY_WAKE_WORD_ENABLED = "wake_word_enabled"
     private const val KEY_WAKE_WORD = "wake_word"
     private const val KEY_WAKE_WORDS = "wake_words_v2"
+    private const val KEY_TRAINED_WAKE_WORDS = "wake_words_trained_v1"
     private const val KEY_FLOATING_BUBBLE = "floating_bubble_enabled"
     const val DEFAULT_WAKE_WORD = "jarvis"
     val DEFAULT_WAKE_WORDS: List<String> = listOf("jarvis", "yarvis", "yarbis")
@@ -122,6 +123,63 @@ object RecognitionModeRepository {
             .map { TextNormalizer.normalizePhrase(it) }
             .filter { it.isNotEmpty() }
             .distinct()
+    }
+
+    // ---------- Variantes entrenadas de la palabra clave ----------
+
+    private fun parseStoredWakeWords(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val normalized = TextNormalizer.normalizePhrase(array.optString(i))
+                    if (normalized.isNotEmpty() && normalized !in this) add(normalized)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Variantes capturadas del entrenamiento guiado (pueden ser multi-palabra). */
+    fun trainedWakeWords(context: Context): List<String> =
+        parseStoredWakeWords(prefs(context).getString(KEY_TRAINED_WAKE_WORDS, null))
+
+    fun setTrainedWakeWords(context: Context, words: List<String>): List<String> {
+        val normalized = words
+            .map { TextNormalizer.normalizePhrase(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val array = JSONArray()
+        normalized.forEach { array.put(it) }
+        prefs(context).edit()
+            .putString(KEY_TRAINED_WAKE_WORDS, array.toString())
+            .apply()
+        return normalized
+    }
+
+    fun addTrainedWakeWord(context: Context, raw: String): List<String> {
+        val normalized = TextNormalizer.normalizePhrase(raw)
+        if (normalized.isEmpty()) return trainedWakeWords(context)
+        val current = trainedWakeWords(context)
+        if (normalized in current) return current
+        return setTrainedWakeWords(context, current + normalized)
+    }
+
+    fun removeTrainedWakeWord(context: Context, word: String): List<String> {
+        val target = TextNormalizer.normalizePhrase(word)
+        return setTrainedWakeWords(
+            context,
+            trainedWakeWords(context).filterNot { it == target }
+        )
+    }
+
+    /**
+     * Lista efectiva para la detección exacta: si existen variantes entrenadas
+     * se usan SOLO esas; si no, se usan los alias manuales configurados.
+     */
+    fun effectiveWakeWords(context: Context): List<String> {
+        val trained = trainedWakeWords(context)
+        return if (trained.isNotEmpty()) trained else wakeWords(context)
     }
 
     /** Burbuja flotante verde neón (requiere SYSTEM_ALERT_WINDOW). */

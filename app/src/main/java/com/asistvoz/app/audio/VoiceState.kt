@@ -32,7 +32,8 @@ data class VoiceState(
     val aliasMatch: String = "",
     val noMatchMessage: String = "",
     val pushToTalkActive: Boolean = false,
-    val isRepeating: Boolean = false
+    val isRepeating: Boolean = false,
+    val lastVoiceSimilarityPercent: Int? = null
 ) {
     val isActive: Boolean
         get() = status == ListenerStatus.LOADING || status == ListenerStatus.LISTENING
@@ -91,6 +92,14 @@ object VoiceStateStore {
 
     fun setNoMatchMessage(text: String) = _state.update {
         if (it.noMatchMessage == text) it else it.copy(noMatchMessage = text)
+    }
+
+    fun setVoiceSimilarity(percent: Int?) = _state.update {
+        if (it.lastVoiceSimilarityPercent == percent) {
+            it
+        } else {
+            it.copy(lastVoiceSimilarityPercent = percent)
+        }
     }
 
     fun setFeedback(text: String) = _state.update {

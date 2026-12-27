@@ -18,46 +18,65 @@ import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 
-data class VoiceKeyCalibrationResult(
-    val vector: FloatArray,
+data class VoiceKeyProgress(
+    val textIndex: Int,
+    val repetitionIndex: Int,
+    val text: String,
+    val progress: Float,
+    val secondsLeft: Int,
+    val samples: Int,
     val wordsRead: Int,
-    val totalWords: Int,
-    val samples: Int
+    val totalWords: Int
+)
+
+data class VoiceKeyCalibrationResult(
+    val centroids: List<FloatArray>,
+    val globalVector: FloatArray,
+    val totalSamples: Int,
+    val textsCalibrated: Int
 )
 
 /**
- * Calibración guiada de la Llave de voz (teleprompter tipo karaoke):
- * - Lee un texto fonéticamente variado durante un máximo de 30 s.
- * - Compara en orden secuencial las palabras reconocidas por onPartialResult
- *   y onResult con las del texto guía, con un pequeño margen de tolerancia,
- *   para iluminar las palabras ya pronunciadas.
- * - Captura los vectores x-vector (`spk`) de cada resultado y, si se completó
- *   el texto o se alcanzó al menos el 60 % al agotarse los 30 s, promedia y
- *   normaliza las muestras válidas.
+ * Calibración guiada de la Llave de voz: 3 textos fonéticamente variados ×
+ * 2 repeticiones (6 pasadas). Ilumina las palabras reconocidas en cada pasada
+ * y captura los vectores x-vector (`spk`) de Vosk con SpeakerModel.
+ *
+ * Mejoras anti-caída:
+ * - Descarta vectores vacíos y segmentos con menos de 3 palabras o duración
+ *   de voz demasiado corta.
+ * - Guarda un centroide normalizado por cada texto (3 en total) además del
+ *   promedio global, para validar luego con la máxima similitud coseno.
  *
  * Requiere que el servicio de escucha esté detenido (micrófono exclusivo).
  */
 object VoiceKeyCalibrator {
 
     private const val SAMPLE_RATE = 16000
-    const val GUIDE_TEXT =
-        "Jarvis, enciende la linterna, abre WhatsApp y pon música mientras reviso mis mensajes. " +
-            "Sube el volumen, toma una captura de pantalla y cuéntame cinco minutos antes de bajar la lista de videos."
-    const val MAX_DURATION_MS = 30_000L
-    private const val MIN_WORD_RATIO_TO_SAVE = 0.60f
+    const val REPETITIONS_PER_TEXT = 2
+    const val PASS_MAX_DURATION_MS = 30_000L
+    private const val MIN_WORDS_PER_SEGMENT = 3
+    private const val MIN_SEGMENT_DURATION_MS = 900L
     private const val MATCH_LOOKAHEAD = 2
+
+    const val TEXT_1 =
+        "Jarvis, enciende la linterna, abre WhatsApp y pon música mientras reviso mis mensajes importantes. " +
+            "Sube el volumen, toma una captura de pantalla y cuéntame cinco minutos antes de bajar la lista de videos."
+
+    const val TEXT_2 =
+        "Cuando estoy en casa o camino por la calle, prefiero controlar el teléfono con mi propia voz " +
+            "para ahorrar tiempo, escuchar canciones favoritas y responder rápido sin tocar la pantalla."
+
+    const val TEXT_3 =
+        "Necesito revisar el reloj, activar el temporizador, bloquear el sistema cuando termine y mantener " +
+            "el asistente preparado para cualquier orden precisa en silencio o con música de fondo."
+
+    val CALIBRATION_TEXTS: List<String> = listOf(TEXT_1, TEXT_2, TEXT_3)
 
     suspend fun capture(
         context: Context,
-        maxDurationMs: Long = MAX_DURATION_MS,
+        passMaxDurationMs: Long = PASS_MAX_DURATION_MS,
         stopRequested: () -> Boolean = { false },
-        onProgress: (
-            progress: Float,
-            secondsLeft: Int,
-            samples: Int,
-            wordsRead: Int,
-            totalWords: Int
-        ) -> Unit = { _, _, _, _, _ -> }
+        onProgress: (VoiceKeyProgress) -> Unit = {}
     ): VoiceKeyCalibrationResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         if (!ModelInstaller.isModelReady(appContext)) {
@@ -67,14 +86,13 @@ object VoiceKeyCalibrator {
             )
         }
 
-        val guideWords = GUIDE_TEXT.split(Regex("\\s+")).filter { it.isNotBlank() }
-        val guideNormalized = guideWords.map { TextNormalizer.normalizePhrase(it) }
-        val totalWords = guideWords.size
+        val normalizedTexts = CALIBRATION_TEXTS.map { normalizeTokens(it) }
+        val textSamples = List(CALIBRATION_TEXTS.size) { ArrayList<FloatArray>() }
+        val allValidSamples = ArrayList<FloatArray>()
 
         var model: Model? = null
         var recognizer: Recognizer? = null
         var recorder: AudioRecord? = null
-        val validSamples = ArrayList<FloatArray>()
 
         try {
             model = Model(ModelInstaller.modelDir(appContext).absolutePath)
@@ -108,115 +126,160 @@ object VoiceKeyCalibrator {
                 throw IllegalStateException("El micrófono no pudo iniciar la grabación.")
             }
 
-            val totalSeconds = ceil(maxDurationMs / 1000.0).toInt().coerceAtLeast(1)
-            onProgress(0f, totalSeconds, 0, 0, totalWords)
-
             val buffer = ShortArray(2048)
-            val startedAt = SystemClock.elapsedRealtime()
-            var litWords = 0
-            var previewWords = 0
-            var lastReportedWords = -1
-            var lastReportedSecond = -1
 
-            while (isActive) {
-                val elapsed = SystemClock.elapsedRealtime() - startedAt
-                val remaining = maxDurationMs - elapsed
-                if (remaining <= 0L || stopRequested()) break
-                if (previewWords >= totalWords) break
+            for (textIndex in CALIBRATION_TEXTS.indices) {
+                val rawText = CALIBRATION_TEXTS[textIndex]
+                val guide = normalizedTexts[textIndex]
+                val totalWords = guide.size
 
-                val read = record.read(buffer, 0, buffer.size)
-                if (read < 0) {
-                    throw IllegalStateException("Error al leer el micrófono (código $read).")
-                }
-                if (read == 0) continue
+                for (repetition in 1..REPETITIONS_PER_TEXT) {
+                    if (!isActive || stopRequested()) {
+                        return@withContext emptyResult()
+                    }
 
-                if (recognizer.acceptWaveForm(buffer, read)) {
-                    val resultJson = recognizer.result
-                    parseSpeakerVector(resultJson)?.let { validSamples.add(it) }
-                    val resultText = parseText(resultJson, "text")
-                    if (resultText.isNotBlank()) {
+                    var litWords = 0
+                    var previewWords = 0
+                    var framesSinceResult = 0L
+                    var lastReportedWords = -1
+                    var lastReportedSecond = -1
+                    val passStartedAt = SystemClock.elapsedRealtime()
+
+                    val totalSeconds = ceil(passMaxDurationMs / 1000.0).toInt().coerceAtLeast(1)
+                    onProgress(
+                        VoiceKeyProgress(
+                            textIndex = textIndex + 1,
+                            repetitionIndex = repetition,
+                            text = rawText,
+                            progress = 0f,
+                            secondsLeft = totalSeconds,
+                            samples = allValidSamples.size,
+                            wordsRead = 0,
+                            totalWords = totalWords
+                        )
+                    )
+
+                    while (isActive) {
+                        val elapsed = SystemClock.elapsedRealtime() - passStartedAt
+                        val remaining = passMaxDurationMs - elapsed
+                        if (remaining <= 0L || stopRequested()) break
+
+                        val read = record.read(buffer, 0, buffer.size)
+                        if (read < 0) {
+                            throw IllegalStateException("Error al leer el micrófono (código $read).")
+                        }
+                        if (read == 0) continue
+                        framesSinceResult += read
+
+                        if (recognizer.acceptWaveForm(buffer, read)) {
+                            val resultJson = recognizer.result
+                            val resultText = parseText(resultJson, "text")
+                            val durationMs = framesSinceResult * 1000L / SAMPLE_RATE
+                            framesSinceResult = 0L
+                            collectValidSample(
+                                resultJson = resultJson,
+                                wordCount = countWords(resultText),
+                                durationMs = durationMs,
+                                target = textSamples[textIndex],
+                                all = allValidSamples
+                            )
+                            if (resultText.isNotBlank()) {
+                                litWords = advanceGuideMatch(
+                                    guide = guide,
+                                    start = litWords,
+                                    spoken = normalizeTokens(resultText)
+                                )
+                                previewWords = maxOf(previewWords, litWords)
+                            }
+                        } else {
+                            val partialText = parseText(recognizer.partialResult, "partial")
+                            if (partialText.isNotBlank()) {
+                                previewWords = maxOf(
+                                    previewWords,
+                                    advanceGuideMatch(
+                                        guide = guide,
+                                        start = litWords,
+                                        spoken = normalizeTokens(partialText)
+                                    )
+                                )
+                            }
+                        }
+
+                        val wordsReadUi = maxOf(litWords, previewWords).coerceIn(0, totalWords)
+                        val elapsedNow = SystemClock.elapsedRealtime() - passStartedAt
+                        val secondsLeft = ceil(
+                            (passMaxDurationMs - elapsedNow).coerceAtLeast(0L) / 1000.0
+                        ).toInt()
+                        if (wordsReadUi != lastReportedWords || secondsLeft != lastReportedSecond) {
+                            lastReportedWords = wordsReadUi
+                            lastReportedSecond = secondsLeft
+                            onProgress(
+                                VoiceKeyProgress(
+                                    textIndex = textIndex + 1,
+                                    repetitionIndex = repetition,
+                                    text = rawText,
+                                    progress = wordsReadUi.toFloat() / totalWords.toFloat(),
+                                    secondsLeft = secondsLeft,
+                                    samples = allValidSamples.size,
+                                    wordsRead = wordsReadUi,
+                                    totalWords = totalWords
+                                )
+                            )
+                        }
+                        if (wordsReadUi >= totalWords) break
+                    }
+
+                    if (!isActive) {
+                        return@withContext emptyResult()
+                    }
+
+                    // Cierra la última frase de la pasada para capturar su spk.
+                    val finalJson = recognizer.finalResult
+                    val finalText = parseText(finalJson, "text")
+                    val finalDurationMs = framesSinceResult * 1000L / SAMPLE_RATE
+                    framesSinceResult = 0L
+                    collectValidSample(
+                        resultJson = finalJson,
+                        wordCount = countWords(finalText),
+                        durationMs = finalDurationMs,
+                        target = textSamples[textIndex],
+                        all = allValidSamples
+                    )
+                    if (finalText.isNotBlank()) {
                         litWords = advanceGuideMatch(
-                            guide = guideNormalized,
+                            guide = guide,
                             start = litWords,
-                            spoken = normalizeTokens(resultText)
+                            spoken = normalizeTokens(finalText)
                         )
                         previewWords = maxOf(previewWords, litWords)
                     }
-                } else {
-                    val partialText = parseText(recognizer.partialResult, "partial")
-                    if (partialText.isNotBlank()) {
-                        previewWords = maxOf(
-                            previewWords,
-                            advanceGuideMatch(
-                                guide = guideNormalized,
-                                start = litWords,
-                                spoken = normalizeTokens(partialText)
-                            )
-                        )
-                    }
+                    // Limpia el estado del Recognizer para la siguiente pasada.
+                    recognizer.reset()
                 }
+            }
 
-                val wordsReadUi = maxOf(litWords, previewWords).coerceIn(0, totalWords)
-                val elapsedNow = SystemClock.elapsedRealtime() - startedAt
-                val secondsLeft = ceil(
-                    (maxDurationMs - elapsedNow).coerceAtLeast(0L) / 1000.0
-                ).toInt()
-                if (wordsReadUi != lastReportedWords || secondsLeft != lastReportedSecond) {
-                    lastReportedWords = wordsReadUi
-                    lastReportedSecond = secondsLeft
-                    onProgress(
-                        wordsReadUi.toFloat() / totalWords.toFloat(),
-                        secondsLeft,
-                        validSamples.size,
-                        wordsReadUi,
-                        totalWords
+            val centroids = ArrayList<FloatArray>()
+            for (textIndex in CALIBRATION_TEXTS.indices) {
+                val centroid = SpeakerKeyMath.averageAndNormalize(textSamples[textIndex])
+                if (centroid == null || centroid.isEmpty()) {
+                    throw IllegalStateException(
+                        "No se capturaron muestras de voz válidas en el Texto ${textIndex + 1}. " +
+                            "Repite la calibración leyendo con voz clara y completa."
                     )
                 }
-                if (wordsReadUi >= totalWords) break
+                centroids.add(centroid)
             }
 
-            if (!isActive) {
-                return@withContext VoiceKeyCalibrationResult(
-                    vector = FloatArray(0),
-                    wordsRead = litWords,
-                    totalWords = totalWords,
-                    samples = validSamples.size
-                )
-            }
-
-            // Cierra la última frase para capturar su vector spk y su texto.
-            val finalJson = recognizer.finalResult
-            parseSpeakerVector(finalJson)?.let { validSamples.add(it) }
-            val finalText = parseText(finalJson, "text")
-            if (finalText.isNotBlank()) {
-                litWords = advanceGuideMatch(
-                    guide = guideNormalized,
-                    start = litWords,
-                    spoken = normalizeTokens(finalText)
-                )
-                previewWords = maxOf(previewWords, litWords)
-            }
-
-            val wordsRead = maxOf(litWords, previewWords).coerceIn(0, totalWords)
-            val ratio = if (totalWords > 0) wordsRead.toFloat() / totalWords else 0f
-            onProgress(ratio, 0, validSamples.size, wordsRead, totalWords)
-
-            if (ratio < MIN_WORD_RATIO_TO_SAVE) {
-                throw IllegalStateException(
-                    "Lectura insuficiente: leíste $wordsRead de $totalWords palabras. " +
-                        "Repite la lectura más claro y completa para no guardar una huella deficiente."
-                )
-            }
-
-            val normalized = SpeakerKeyMath.averageAndNormalize(validSamples)
+            val global = SpeakerKeyMath.averageAndNormalize(allValidSamples)
                 ?: throw IllegalStateException(
-                    "No se capturaron muestras de voz suficientes. Repite la lectura con voz clara."
+                    "No se capturaron muestras de voz suficientes. Repite la calibración con voz clara."
                 )
+
             VoiceKeyCalibrationResult(
-                vector = normalized,
-                wordsRead = wordsRead,
-                totalWords = totalWords,
-                samples = validSamples.size
+                centroids = centroids,
+                globalVector = global,
+                totalSamples = allValidSamples.size,
+                textsCalibrated = centroids.size
             )
         } finally {
             runCatching { recorder?.stop() }
@@ -226,6 +289,31 @@ object VoiceKeyCalibrator {
             // SpeakerModel es compartido por SpeakerModelHolder: no se cierra aquí.
         }
     }
+
+    private fun emptyResult(): VoiceKeyCalibrationResult =
+        VoiceKeyCalibrationResult(
+            centroids = emptyList(),
+            globalVector = FloatArray(0),
+            totalSamples = 0,
+            textsCalibrated = 0
+        )
+
+    private fun collectValidSample(
+        resultJson: String,
+        wordCount: Int,
+        durationMs: Long,
+        target: MutableList<FloatArray>,
+        all: MutableList<FloatArray>
+    ) {
+        if (wordCount < MIN_WORDS_PER_SEGMENT) return
+        if (durationMs < MIN_SEGMENT_DURATION_MS) return
+        val vector = parseSpeakerVector(resultJson) ?: return
+        if (vector.isEmpty()) return
+        target.add(vector)
+        all.add(vector)
+    }
+
+    private fun countWords(text: String): Int = normalizeTokens(text).size
 
     private fun normalizeTokens(text: String): List<String> =
         TextNormalizer.normalizePhrase(text)
