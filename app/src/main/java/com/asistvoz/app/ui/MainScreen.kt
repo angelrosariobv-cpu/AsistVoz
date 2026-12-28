@@ -1519,7 +1519,11 @@ private fun WakeWordCard(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Palabras de activación (separadas por coma)") },
                     supportingText = {
-                        Text("Por defecto: asistente, compu. Vosk las reconoce sin inventar «avisa».")
+                        Text(
+                            "Por defecto: asistente, compu. Si escribes jarvis se añaden sus " +
+                                "variantes (yarvis, yarbis, jarbis, yaris, jaris, ya vis, ya bis, " +
+                                "arvis, arbis); puedes editarlas o añadir más."
+                        )
                     },
                     singleLine = true
                 )

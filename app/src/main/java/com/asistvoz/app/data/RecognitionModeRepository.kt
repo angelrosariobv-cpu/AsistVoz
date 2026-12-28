@@ -34,6 +34,40 @@ object RecognitionModeRepository {
     val DEFAULT_WAKE_WORDS: List<String> = listOf("jarvis", "yarvis", "yarbis")
     val DEFAULT_ACTIVATION_WORDS: List<String> = listOf("asistente", "compu")
 
+    /**
+     * Variantes con las que Vosk (vosk-model-small-es-0.42) suele transcribir
+     * «Jarvis» dicho rápido o suave. Se añaden automáticamente si el usuario
+     * escribe «jarvis» como palabra de activación.
+     */
+    val JARVIS_ACTIVATION_VARIANTS: List<String> = listOf(
+        "jarvis", "yarvis", "yarbis", "jarbis", "yaris", "jaris",
+        "ya vis", "ya bis", "arvis", "arbis"
+    )
+
+    /**
+     * Expande «jarvis» a sus variantes conocidas solo si el usuario aún no
+     * tiene variantes propias; así puede editar/eliminar variantes y sus
+     * cambios se respetan en siguientes guardados.
+     */
+    private fun expandJarvisVariants(words: List<String>): List<String> {
+        val normalized = words
+            .map { TextNormalizer.normalizePhrase(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if ("jarvis" !in normalized) return normalized
+        val extraVariants = JARVIS_ACTIVATION_VARIANTS.filter { it != "jarvis" }
+        if (normalized.any { it in extraVariants }) return normalized
+        val result = LinkedHashSet<String>()
+        for (word in normalized) {
+            if (word == "jarvis") {
+                result.addAll(JARVIS_ACTIVATION_VARIANTS)
+            } else {
+                result.add(word)
+            }
+        }
+        return result.toList()
+    }
+
     private fun prefs(context: Context) = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -59,7 +93,7 @@ object RecognitionModeRepository {
     fun activationWords(context: Context): List<String> {
         val raw = prefs(context).getString(KEY_ACTIVATION_WORDS, null)
         val parsed = parseStoredWakeWords(raw)
-        return parsed.ifEmpty { DEFAULT_ACTIVATION_WORDS }
+        return expandJarvisVariants(parsed.ifEmpty { DEFAULT_ACTIVATION_WORDS })
     }
 
     fun setActivationEnabled(context: Context, enabled: Boolean): Boolean {
@@ -75,7 +109,8 @@ object RecognitionModeRepository {
     /** Guarda palabras de activación separadas por coma o salto de línea. */
     fun setActivationWords(context: Context, raw: String): List<String> {
         val appContext = context.applicationContext
-        val words = parseWakeWords(raw).ifEmpty { DEFAULT_ACTIVATION_WORDS }
+        val baseWords = parseWakeWords(raw).ifEmpty { DEFAULT_ACTIVATION_WORDS }
+        val words = expandJarvisVariants(baseWords)
         val array = JSONArray()
         words.forEach { array.put(it) }
         prefs(appContext).edit()
