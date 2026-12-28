@@ -122,6 +122,22 @@ internal fun buildGrammarPreview(
     )
 }
 
+/** Variante con varias palabras de activación (cada una prefija cada frase). */
+internal fun buildGrammarPreview(
+    commands: List<VoiceCommand>,
+    slangEntries: List<SlangEntry>,
+    wakeWords: List<String>
+): GrammarPreview {
+    val lookup = buildExpandedCommandMap(commands, slangEntries)
+    return GrammarPreview(
+        grammarJson = buildGrammarFromLookup(lookup, wakeWords),
+        stats = GrammarStats(
+            phraseCount = lookup.size,
+            aliasCount = countSlangAliases(slangEntries)
+        )
+    )
+}
+
 /**
  * Función ÚNICA y centralizada que construye el mapa completo
  * `fraseNormalizada -> VoiceCommand`. Se usa tanto para generar el JSON de
@@ -236,13 +252,29 @@ private fun expandPhraseVariants(
 internal fun buildGrammarFromLookup(
     lookup: Map<String, VoiceCommand>,
     wakeWord: String = ""
+): String = buildGrammarFromLookup(lookup, listOf(wakeWord))
+
+/**
+ * Igual que la variante de una palabra, pero antepone cualquiera de
+ * [wakeWords] a cada frase. Si la lista queda vacía, la gramática no lleva
+ * prefijo (modo push-to-talk).
+ */
+internal fun buildGrammarFromLookup(
+    lookup: Map<String, VoiceCommand>,
+    wakeWords: List<String>
 ): String {
-    val prefix = TextNormalizer.normalizePhrase(wakeWord)
+    val prefixes = wakeWords
+        .map { TextNormalizer.normalizePhrase(it) }
+        .filter { it.isNotEmpty() }
+        .distinct()
     val phrases = LinkedHashSet<String>()
     for (key in lookup.keys) {
         val normalized = TextNormalizer.normalizePhrase(key)
-        if (normalized.isNotEmpty()) {
-            phrases.add(if (prefix.isEmpty()) normalized else "$prefix $normalized")
+        if (normalized.isEmpty()) continue
+        if (prefixes.isEmpty()) {
+            phrases.add(normalized)
+        } else {
+            for (prefix in prefixes) phrases.add("$prefix $normalized")
         }
     }
     phrases.add("[unk]")

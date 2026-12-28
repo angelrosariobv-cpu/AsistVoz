@@ -187,6 +187,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ignoreMultimedia = MutableStateFlow(true)
     val ignoreMultimedia: StateFlow<Boolean> = _ignoreMultimedia.asStateFlow()
 
+    // ---------- Palabra de activación v1.0.31 (asistente / compu) ----------
+    private val _activationEnabled = MutableStateFlow(true)
+    val activationEnabled: StateFlow<Boolean> = _activationEnabled.asStateFlow()
+
+    private val _activationWords = MutableStateFlow(
+        RecognitionModeRepository.DEFAULT_ACTIVATION_WORDS.joinToString(", ")
+    )
+    val activationWords: StateFlow<String> = _activationWords.asStateFlow()
+
     private val _hasKeywordTemplates = MutableStateFlow(false)
     val hasKeywordTemplates: StateFlow<Boolean> = _hasKeywordTemplates.asStateFlow()
 
@@ -229,6 +238,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val slangEntries: List<SlangEntry>,
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
+        val activationEnabled: Boolean,
+        val activationWords: String,
         val keywordTemplateCount: Int,
         val wakeDtwThreshold: Float,
         val voiceKeyOnStage1: Boolean,
@@ -268,6 +279,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     slangEntries = SlangDictionaryRepository.loadEntries(app),
                     freeMode = false,
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
+                    activationEnabled = RecognitionModeRepository.isActivationEnabled(app),
+                    activationWords = RecognitionModeRepository.activationWords(app)
+                        .joinToString(", "),
                     keywordTemplateCount = KeywordTemplateRepository.loadTemplates(app).size,
                     wakeDtwThreshold = KeywordTemplateRepository.wakeDtwThreshold(app),
                     voiceKeyOnStage1 = KeywordTemplateRepository.isVoiceKeyOnStage1(app),
@@ -281,6 +295,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _slangEntries.value = loaded.slangEntries
             _freeMode.value = false
             _ignoreMultimedia.value = loaded.ignoreMultimedia
+            _activationEnabled.value = loaded.activationEnabled
+            _activationWords.value = loaded.activationWords
             _keywordTemplateCount.value = loaded.keywordTemplateCount
             _hasKeywordTemplates.value = loaded.keywordTemplateCount > 0
             _wakeDtwThreshold.value = loaded.wakeDtwThreshold
@@ -374,15 +390,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val commands = _commands.value
         val slangEntries = _slangEntries.value
         val freeMode = false
-        val wakeWord = ""
+        val activationEnabled = _activationEnabled.value
+        val activationWords = if (activationEnabled) {
+            _activationWords.value
+                .split(',', ';')
+                .map { TextNormalizer.normalizePhrase(it) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } else {
+            emptyList()
+        }
         // La expansión de jerga y la serialización JSON se ejecutan en IO.
         grammarStatsJob?.cancel()
         grammarStatsJob = viewModelScope.launch {
             val preview = withContext(Dispatchers.IO) {
-                buildGrammarPreview(commands, slangEntries, wakeWord)
+                buildGrammarPreview(commands, slangEntries, activationWords)
             }
             VoiceStateStore.setActiveGrammar(preview.grammarJson, preview.stats, freeMode)
         }
+    }
+
+    fun setActivationEnabled(enabled: Boolean) {
+        _activationEnabled.value = enabled
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                RecognitionModeRepository.setActivationEnabled(app, enabled)
+            }
+            refreshGrammarStats()
+            showMessage(
+                if (enabled) {
+                    "Palabra de activación activada: di «${_activationWords.value}» antes de tu comando."
+                } else {
+                    "Palabra de activación desactivada: usa la burbuja verde o el Tile para dictar tu comando."
+                }
+            )
+        }
+    }
+
+    fun setActivationWords(raw: String) {
+        val words = RecognitionModeRepository.setActivationWords(app, raw)
+        _activationWords.value = words.joinToString(", ")
+        refreshGrammarStats()
+        showMessage("Palabras de activación guardadas: ${words.joinToString(", ")}.")
     }
 
     fun setFreeMode(enabled: Boolean) {

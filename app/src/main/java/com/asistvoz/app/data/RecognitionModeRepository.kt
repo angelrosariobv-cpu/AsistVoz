@@ -26,8 +26,13 @@ object RecognitionModeRepository {
     private const val KEY_WAKE_WORDS = "wake_words_v2"
     private const val KEY_TRAINED_WAKE_WORDS = "wake_words_trained_v1"
     private const val KEY_FLOATING_BUBBLE = "floating_bubble_enabled"
+    // v1.0.31: palabra de activación en español real (independiente de las
+    // claves heredadas de «jarvis» para no reutilizar valores antiguos).
+    private const val KEY_ACTIVATION_ENABLED = "activation_enabled_v3"
+    private const val KEY_ACTIVATION_WORDS = "activation_words_v3"
     const val DEFAULT_WAKE_WORD = "jarvis"
     val DEFAULT_WAKE_WORDS: List<String> = listOf("jarvis", "yarvis", "yarbis")
+    val DEFAULT_ACTIVATION_WORDS: List<String> = listOf("asistente", "compu")
 
     private fun prefs(context: Context) = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -43,6 +48,42 @@ object RecognitionModeRepository {
         GrammarRevision.bump(appContext)
         VoiceListenerService.notifyGrammarChanged(appContext)
         return enabled
+    }
+
+    // ---------- Palabra de activación v1.0.31 (asistente / compu) ----------
+
+    /** Exigir palabra de activación antes de cada comando (activado por defecto). */
+    fun isActivationEnabled(context: Context): Boolean = prefs(context)
+        .getBoolean(KEY_ACTIVATION_ENABLED, true)
+
+    fun activationWords(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_ACTIVATION_WORDS, null)
+        val parsed = parseStoredWakeWords(raw)
+        return parsed.ifEmpty { DEFAULT_ACTIVATION_WORDS }
+    }
+
+    fun setActivationEnabled(context: Context, enabled: Boolean): Boolean {
+        val appContext = context.applicationContext
+        prefs(appContext).edit()
+            .putBoolean(KEY_ACTIVATION_ENABLED, enabled)
+            .commit()
+        GrammarRevision.bump(appContext)
+        VoiceListenerService.notifyGrammarChanged(appContext)
+        return enabled
+    }
+
+    /** Guarda palabras de activación separadas por coma o salto de línea. */
+    fun setActivationWords(context: Context, raw: String): List<String> {
+        val appContext = context.applicationContext
+        val words = parseWakeWords(raw).ifEmpty { DEFAULT_ACTIVATION_WORDS }
+        val array = JSONArray()
+        words.forEach { array.put(it) }
+        prefs(appContext).edit()
+            .putString(KEY_ACTIVATION_WORDS, array.toString())
+            .commit()
+        GrammarRevision.bump(appContext)
+        VoiceListenerService.notifyGrammarChanged(appContext)
+        return words
     }
 
     /** Activado por defecto: ignora comandos si AudioManager.isMusicActive. */

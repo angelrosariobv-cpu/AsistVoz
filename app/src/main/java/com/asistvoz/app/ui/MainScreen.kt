@@ -154,6 +154,8 @@ fun MainScreen(viewModel: MainViewModel) {
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
+    val activationEnabled by viewModel.activationEnabled.collectAsStateWithLifecycle()
+    val activationWords by viewModel.activationWords.collectAsStateWithLifecycle()
     val hasKeywordTemplates by viewModel.hasKeywordTemplates.collectAsStateWithLifecycle()
     val keywordTemplateCount by viewModel.keywordTemplateCount.collectAsStateWithLifecycle()
     val keywordTemplateCaptureState by viewModel.keywordTemplateCaptureState
@@ -591,33 +593,10 @@ fun MainScreen(viewModel: MainViewModel) {
 
                 item {
                     WakeWordCard(
-                        hasTemplates = hasKeywordTemplates,
-                        templateCount = keywordTemplateCount,
-                        captureState = keywordTemplateCaptureState,
-                        dtwThreshold = wakeDtwThreshold,
-                        voiceKeyOnStage1 = voiceKeyOnStage1,
-                        onCapture = {
-                            showKeywordTemplateDialog = true
-                            viewModel.captureKeywordTemplates()
-                        },
-                        onDtwThresholdChange = { viewModel.setWakeDtwThreshold(it) },
-                        onVoiceKeyOnStage1Change = { viewModel.setVoiceKeyOnStage1(it) }
-                    )
-                }
-
-                item {
-                    VoiceKeyCard(
-                        enabled = voiceKeyEnabled,
-                        threshold = voiceKeyThreshold,
-                        hasVector = hasVoiceKeyVector,
-                        captureState = voiceKeyCaptureState,
-                        onToggle = { viewModel.setVoiceKeyEnabled(it) },
-                        onThresholdChange = { viewModel.setVoiceKeyThreshold(it) },
-                        onCapture = {
-                            showVoiceKeyDialog = true
-                            viewModel.captureVoiceKey()
-                        },
-                        onClear = { viewModel.clearVoiceKeyVector() }
+                        activationEnabled = activationEnabled,
+                        activationWords = activationWords,
+                        onToggleActivation = { viewModel.setActivationEnabled(it) },
+                        onSaveActivationWords = { viewModel.setActivationWords(it) }
                     )
                 }
 
@@ -1284,7 +1263,7 @@ private fun LastPhraseCard(
         hasPhrase && !isUnknown && noMatchMessage.isNotBlank() -> noMatchMessage
         hasPhrase && !isUnknown -> "Así es como Vosk está entendiendo tu voz."
         hasPhrase && isUnknown -> "Vosk oyó voz pero no coincidió con tus comandos."
-        status == ListenerStatus.LISTENING -> "Prueba a decir una de las frases de tus comandos."
+        status == ListenerStatus.LISTENING -> "Di la palabra de activación y después tu comando."
         status == ListenerStatus.LOADING -> "La tarjeta se actualizará en cuanto Vosk reconozca algo."
         else -> "Activa la escucha para empezar a probar tus comandos."
     }
@@ -1346,25 +1325,9 @@ private fun LastPhraseCard(
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = when {
-                    !voiceKeyEnabled -> "Llave de voz desactivada"
-                    voiceSimilarityPercent != null ->
-                        "Similitud de voz (Llave de voz): $voiceSimilarityPercent%"
-                    else -> "Similitud de voz (Llave de voz): sin datos"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (voiceKeyEnabled && voiceSimilarityPercent != null) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Motor 2 etapas: reposo acústico (palabra clave) + ventana de comandos 5 s | " +
+                text = "Motor en 1 paso: gramática restringida + palabra de activación | " +
                     "${grammarStats.phraseCount} frases configuradas | " +
                     "${grammarStats.aliasCount} alias",
                 style = MaterialTheme.typography.bodySmall,
@@ -1486,23 +1449,14 @@ private fun IgnoreMultimediaCard(
 
 @Composable
 private fun WakeWordCard(
-    hasTemplates: Boolean,
-    templateCount: Int,
-    captureState: KeywordTemplateCaptureState,
-    dtwThreshold: Float,
-    voiceKeyOnStage1: Boolean,
-    onCapture: () -> Unit,
-    onDtwThresholdChange: (Float) -> Unit,
-    onVoiceKeyOnStage1Change: (Boolean) -> Unit
+    activationEnabled: Boolean,
+    activationWords: String,
+    onToggleActivation: (Boolean) -> Unit,
+    onSaveActivationWords: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
-    val busy = captureState is KeywordTemplateCaptureState.Preparing ||
-        captureState is KeywordTemplateCaptureState.Recording
-    var dtwDraft by remember { mutableStateOf(dtwThreshold) }
-    LaunchedEffect(dtwThreshold) {
-        if (dtwDraft != dtwThreshold) dtwDraft = dtwThreshold
-    }
+    var wordsDraft by remember(activationWords) { mutableStateOf(activationWords) }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1511,7 +1465,7 @@ private fun WakeWordCard(
         contentColor = colors.onSurface,
         border = BorderStroke(
             1.dp,
-            if (hasTemplates) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+            if (activationEnabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
         )
     ) {
         Column(
@@ -1520,109 +1474,18 @@ private fun WakeWordCard(
                 .padding(16.dp)
         ) {
             Text(
-                text = "Palabra de activación (Jarvis)",
+                text = "Palabra de activación",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Motor en 2 etapas: en reposo se compara el audio contra tu plantilla " +
-                    "acústica de «Jarvis» (MFCC + DTW); al detectarla se abre una ventana de " +
-                    "comandos restringida de 5 s. La Llave de voz filtra el comando completo en " +
-                    "Etapa 2 (y opcionalmente también en Etapa 1).",
+                text = "Escucha continua en un solo paso: Vosk usa gramática restringida con tus " +
+                    "comandos reales + alias del diccionario. Di la palabra de activación antes " +
+                    "del comando (ej. «asistente apaga» o «compu enciende»).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = if (hasTemplates) {
-                    "Plantilla acústica lista: $templateCount toma(s) grabada(s) de «Jarvis»."
-                } else {
-                    "Sin plantilla acústica: graba «Jarvis» 3 veces para activar la escucha continua."
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = if (hasTemplates) colors.primary else colors.error
-            )
-            when (captureState) {
-                is KeywordTemplateCaptureState.Preparing -> {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Preparando micrófono y pausando la escucha…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-                is KeywordTemplateCaptureState.Recording -> {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Grabando toma ${captureState.takeIndex} de ${captureState.totalTakes} · " +
-                            "${captureState.secondsLeft} s",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.primary
-                    )
-                }
-                is KeywordTemplateCaptureState.Success -> {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Plantilla acústica guardada (${captureState.count} tomas).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.primary
-                    )
-                }
-                is KeywordTemplateCaptureState.Error -> {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = captureState.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.error
-                    )
-                }
-                KeywordTemplateCaptureState.Idle -> Unit
-            }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = onCapture,
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                Text("Grabar palabra clave (3 tomas)")
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Cada toma dura ~1,5 s. Di «Jarvis» con voz normal.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Sensibilidad «Jarvis» (DTW): " +
-                    "${(dtwDraft.coerceIn(0.30f, 0.75f) * 100f).roundToInt()}%",
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant
-            )
-            Slider(
-                value = dtwDraft.coerceIn(0.30f, 0.75f),
-                onValueChange = { dtwDraft = it.coerceIn(0.30f, 0.75f) },
-                onValueChangeFinished = { onDtwThresholdChange(dtwDraft) },
-                valueRange = 0.30f..0.75f
-            )
-            Text(
-                text = "Más bajo = más permisivo; más alto = más estricto. Por defecto 50% (rango 30% a 75%). Se aplica en vivo sin regrabar las tomas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "Si se abre solo sin decir Jarvis, sube el DTW (ej. 50–55%) o activa la Llave de voz en Etapa 1.",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                color = colors.primary.copy(alpha = 0.9f)
-            )
-
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1630,24 +1493,55 @@ private fun WakeWordCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Exigir Llave de voz también en Etapa 1 («Jarvis»)",
+                        text = "Exigir palabra de activación",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Desactivado por defecto: en reposo solo se evalúa la plantilla MFCC + DTW; " +
-                            "la Llave de voz sigue filtrando el comando completo en la Etapa 2.",
+                        text = "Si la desactivas, la escucha continua no ejecuta comandos sola: " +
+                            "usa la burbuja verde o el Tile de Ajustes Rápidos (5 s).",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
                 Spacer(Modifier.width(12.dp))
                 Switch(
-                    checked = voiceKeyOnStage1,
-                    onCheckedChange = onVoiceKeyOnStage1Change
+                    checked = activationEnabled,
+                    onCheckedChange = onToggleActivation
                 )
             }
+            if (activationEnabled) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = wordsDraft,
+                    onValueChange = { wordsDraft = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Palabras de activación (separadas por coma)") },
+                    supportingText = {
+                        Text("Por defecto: asistente, compu. Vosk las reconoce sin inventar «avisa».")
+                    },
+                    singleLine = true
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = { onSaveActivationWords(wordsDraft) },
+                    enabled = wordsDraft.isNotBlank() && wordsDraft != activationWords,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text("Guardar palabras de activación")
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Sin MFCC + DTW ni Llave de voz (SpkModel): solo gramática restringida, " +
+                    "coincidencia exacta y filtro de multimedia activa.",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.primary.copy(alpha = 0.9f)
+            )
         }
     }
 }
