@@ -17,7 +17,7 @@ import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.FreeRecognizerRecorder
-import com.asistvoz.app.audio.KeywordTrainingRecorder
+import com.asistvoz.app.audio.KeywordTemplateCalibrator
 import com.asistvoz.app.audio.ModelInstaller
 import com.asistvoz.app.audio.VoiceKeyCalibrator
 import com.asistvoz.app.audio.VoiceListenerService
@@ -29,6 +29,7 @@ import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
 import com.asistvoz.app.data.GrammarRevision
 import com.asistvoz.app.data.ImportMode
+import com.asistvoz.app.data.KeywordTemplateRepository
 import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
@@ -104,20 +105,19 @@ sealed interface VoiceKeyCaptureState {
     data class Error(val message: String) : VoiceKeyCaptureState
 }
 
-/** Estado del entrenamiento guiado de la palabra clave (5 tomas). */
-sealed interface KeywordTrainingState {
-    data object Idle : KeywordTrainingState
-    data object Preparing : KeywordTrainingState
+/** Estado de la grabación de las 3 plantillas acústicas de la palabra clave. */
+sealed interface KeywordTemplateCaptureState {
+    data object Idle : KeywordTemplateCaptureState
+    data object Preparing : KeywordTemplateCaptureState
     data class Recording(
         val takeIndex: Int,
         val totalTakes: Int,
         val secondsLeft: Int,
-        val partialText: String,
-        val captured: List<String>
-    ) : KeywordTrainingState
+        val captured: Int
+    ) : KeywordTemplateCaptureState
 
-    data class Finished(val captured: List<String>) : KeywordTrainingState
-    data class Error(val message: String, val captured: List<String>) : KeywordTrainingState
+    data class Success(val count: Int) : KeywordTemplateCaptureState
+    data class Error(val message: String) : KeywordTemplateCaptureState
 }
 
 /** Resumen del respaldo leído a la espera de elegir Combinar o Reemplazar. */
@@ -187,20 +187,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ignoreMultimedia = MutableStateFlow(true)
     val ignoreMultimedia: StateFlow<Boolean> = _ignoreMultimedia.asStateFlow()
 
-    private val _wakeWordEnabled = MutableStateFlow(false)
-    val wakeWordEnabled: StateFlow<Boolean> = _wakeWordEnabled.asStateFlow()
+    private val _hasKeywordTemplates = MutableStateFlow(false)
+    val hasKeywordTemplates: StateFlow<Boolean> = _hasKeywordTemplates.asStateFlow()
 
-    private val _wakeWords = MutableStateFlow(RecognitionModeRepository.DEFAULT_WAKE_WORDS)
-    val wakeWords: StateFlow<List<String>> = _wakeWords.asStateFlow()
+    private val _keywordTemplateCount = MutableStateFlow(0)
+    val keywordTemplateCount: StateFlow<Int> = _keywordTemplateCount.asStateFlow()
 
-    private val _trainedWakeWords = MutableStateFlow<List<String>>(emptyList())
-    val trainedWakeWords: StateFlow<List<String>> = _trainedWakeWords.asStateFlow()
-
-    private val _keywordTrainingState =
-        MutableStateFlow<KeywordTrainingState>(KeywordTrainingState.Idle)
-    val keywordTrainingState: StateFlow<KeywordTrainingState> =
-        _keywordTrainingState.asStateFlow()
-    private var keywordTrainingJob: Job? = null
+    private val _keywordTemplateCaptureState =
+        MutableStateFlow<KeywordTemplateCaptureState>(KeywordTemplateCaptureState.Idle)
+    val keywordTemplateCaptureState: StateFlow<KeywordTemplateCaptureState> =
+        _keywordTemplateCaptureState.asStateFlow()
+    private var keywordTemplateCaptureJob: Job? = null
 
     private val _floatingBubbleEnabled = MutableStateFlow(false)
     val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
@@ -225,9 +222,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val slangEntries: List<SlangEntry>,
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
-        val wakeWordEnabled: Boolean,
-        val wakeWords: List<String>,
-        val trainedWakeWords: List<String>,
+        val keywordTemplateCount: Int,
         val floatingBubbleEnabled: Boolean,
         val voiceKeyEnabled: Boolean,
         val voiceKeyThreshold: Float,
@@ -262,12 +257,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 BootstrapState(
                     commands = CommandRepository.loadCommands(app),
                     slangEntries = SlangDictionaryRepository.loadEntries(app),
-                    // La escucha continua siempre usa Modo Libre (sin gramática).
-                    freeMode = true,
+                    freeMode = false,
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
-                    wakeWordEnabled = RecognitionModeRepository.isWakeWordEnabled(app),
-                    wakeWords = RecognitionModeRepository.wakeWords(app),
-                    trainedWakeWords = RecognitionModeRepository.trainedWakeWords(app),
+                    keywordTemplateCount = KeywordTemplateRepository.loadTemplates(app).size,
                     floatingBubbleEnabled = bubbleEnabled,
                     voiceKeyEnabled = VoiceKeyRepository.isEnabled(app),
                     voiceKeyThreshold = VoiceKeyRepository.threshold(app),
@@ -276,11 +268,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _commands.value = loaded.commands
             _slangEntries.value = loaded.slangEntries
-            _freeMode.value = true
+            _freeMode.value = false
             _ignoreMultimedia.value = loaded.ignoreMultimedia
-            _wakeWordEnabled.value = loaded.wakeWordEnabled
-            _wakeWords.value = loaded.wakeWords
-            _trainedWakeWords.value = loaded.trainedWakeWords
+            _keywordTemplateCount.value = loaded.keywordTemplateCount
+            _hasKeywordTemplates.value = loaded.keywordTemplateCount > 0
             _floatingBubbleEnabled.value = loaded.floatingBubbleEnabled
             _voiceKeyEnabled.value = loaded.voiceKeyEnabled
             _voiceKeyThreshold.value = loaded.voiceKeyThreshold
@@ -369,12 +360,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshGrammarStats() {
         val commands = _commands.value
         val slangEntries = _slangEntries.value
-        val freeMode = true
-        val wakeWord = if (_wakeWordEnabled.value) {
-            _wakeWords.value.firstOrNull().orEmpty()
-        } else {
-            ""
-        }
+        val freeMode = false
+        val wakeWord = ""
         // La expansión de jerga y la serialización JSON se ejecutan en IO.
         grammarStatsJob?.cancel()
         grammarStatsJob = viewModelScope.launch {
@@ -413,46 +400,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setWakeWordEnabled(enabled: Boolean) {
-        _wakeWordEnabled.value = enabled
-        refreshGrammarStats()
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                RecognitionModeRepository.setWakeWordEnabled(app, enabled)
-            }
-            showMessage(
-                if (enabled) {
-                    "Palabra de activación activada: «${_wakeWords.value.joinToString(", ")}»."
-                } else {
-                    "Palabra de activación desactivada."
+    // ======================= Grabación de palabra clave acústica =======================
+
+    fun captureKeywordTemplates() {
+        if (keywordTemplateCaptureJob?.isActive == true) return
+        keywordTemplateCaptureJob = viewModelScope.launch {
+            _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Preparing
+            var pausedService = false
+            val wasListening = VoiceStateStore.state.value.isActive ||
+                VoiceListenerService.isSessionRunning()
+            try {
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    val message =
+                        "Se necesita el permiso de micrófono para grabar la palabra clave."
+                    _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
                 }
-            )
+                if (!_modelState.value.isReady) {
+                    val message =
+                        "El modelo de voz o de locutor aún no está listo. Espera a que termine la carga."
+                    _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+
+                if (wasListening) {
+                    pausedService = true
+                    stopListening()
+                    val deadline = SystemClock.elapsedRealtime() + 5000L
+                    while (VoiceListenerService.isSessionRunning() &&
+                        SystemClock.elapsedRealtime() < deadline
+                    ) {
+                        delay(50)
+                    }
+                    if (VoiceListenerService.isSessionRunning()) {
+                        val message = "No se pudo pausar la escucha. Inténtalo de nuevo."
+                        _keywordTemplateCaptureState.value =
+                            KeywordTemplateCaptureState.Error(message)
+                        showToast(message)
+                        return@launch
+                    }
+                    delay(150)
+                }
+
+                _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Recording(
+                    takeIndex = 1,
+                    totalTakes = KeywordTemplateCalibrator.DEFAULT_TAKES,
+                    secondsLeft = 2,
+                    captured = 0
+                )
+                val templates = KeywordTemplateCalibrator.capture(
+                    context = app,
+                    takeCount = KeywordTemplateCalibrator.DEFAULT_TAKES,
+                    takeDurationMs = KeywordTemplateCalibrator.DEFAULT_TAKE_DURATION_MS
+                ) { progress ->
+                    _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Recording(
+                        takeIndex = progress.takeIndex,
+                        totalTakes = progress.totalTakes,
+                        secondsLeft = progress.secondsLeft,
+                        captured = progress.captured
+                    )
+                }
+                if (templates.isEmpty()) {
+                    _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Idle
+                    return@launch
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    KeywordTemplateRepository.saveTemplates(app, templates)
+                }
+                if (!saved) {
+                    throw IllegalStateException("No se pudo guardar la plantilla acústica.")
+                }
+                _keywordTemplateCount.value = templates.size
+                _hasKeywordTemplates.value = true
+                _keywordTemplateCaptureState.value =
+                    KeywordTemplateCaptureState.Success(templates.size)
+                showToast(
+                    "Palabra clave grabada: ${templates.size} plantillas acústicas guardadas."
+                )
+            } catch (e: CancellationException) {
+                _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Idle
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo grabar la palabra clave."
+                _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Error(message)
+                showToast(message)
+            } finally {
+                if (pausedService) {
+                    startListening()
+                }
+            }
         }
     }
 
-    /** Guarda la lista de alias exactos normalizados (separados por coma). */
-    fun setWakeWords(raw: String) {
-        val preview = raw.split(',', ';', '\n')
-            .map { TextNormalizer.normalizePhrase(it) }
-            .filter { it.isNotEmpty() }
-            .distinct()
-            .ifEmpty { RecognitionModeRepository.DEFAULT_WAKE_WORDS }
-        if (preview == _wakeWords.value) return
-        _wakeWords.value = preview
-        refreshGrammarStats()
-        viewModelScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                RecognitionModeRepository.setWakeWords(app, raw)
-            }
-            if (_wakeWords.value != saved) {
-                _wakeWords.value = saved
-                refreshGrammarStats()
-            }
-            if (_wakeWordEnabled.value) {
-                showMessage(
-                    "Palabras de activación guardadas: «${saved.joinToString(", ")}»."
-                )
-            }
+    fun cancelKeywordTemplateCapture() {
+        keywordTemplateCaptureJob?.cancel()
+        keywordTemplateCaptureJob = null
+        _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Idle
+    }
+
+    fun resetKeywordTemplateCaptureState() {
+        if (_keywordTemplateCaptureState.value !is KeywordTemplateCaptureState.Recording &&
+            _keywordTemplateCaptureState.value !is KeywordTemplateCaptureState.Preparing
+        ) {
+            _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Idle
         }
     }
 
@@ -674,151 +729,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _voiceKeyCaptureState.value !is VoiceKeyCaptureState.Preparing
         ) {
             _voiceKeyCaptureState.value = VoiceKeyCaptureState.Idle
-        }
-    }
-
-    // ======================= Entrenamiento de palabra clave =======================
-
-    fun trainKeyword() {
-        runKeywordTraining(takeCount = KeywordTrainingRecorder.DEFAULT_TAKES)
-    }
-
-    /** Añade o repite una sola toma adicional de ~2,5 s. */
-    fun repeatKeywordTake() {
-        runKeywordTraining(takeCount = 1)
-    }
-
-    private fun runKeywordTraining(takeCount: Int) {
-        if (keywordTrainingJob?.isActive == true) return
-        keywordTrainingJob = viewModelScope.launch {
-            _keywordTrainingState.value = KeywordTrainingState.Preparing
-            var pausedService = false
-            val wasListening = VoiceStateStore.state.value.isActive ||
-                VoiceListenerService.isSessionRunning()
-            try {
-                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
-                    PackageManager.PERMISSION_GRANTED
-                ) {
-                    val message =
-                        "Se necesita el permiso de micrófono para entrenar la palabra clave."
-                    _keywordTrainingState.value = KeywordTrainingState.Error(
-                        message,
-                        _trainedWakeWords.value
-                    )
-                    showToast(message)
-                    return@launch
-                }
-                if (!_modelState.value.isReady) {
-                    val message =
-                        "El modelo de voz aún no está listo. Espera a que termine la carga."
-                    _keywordTrainingState.value = KeywordTrainingState.Error(
-                        message,
-                        _trainedWakeWords.value
-                    )
-                    showToast(message)
-                    return@launch
-                }
-
-                if (wasListening) {
-                    pausedService = true
-                    stopListening()
-                    val deadline = SystemClock.elapsedRealtime() + 5000L
-                    while (VoiceListenerService.isSessionRunning() &&
-                        SystemClock.elapsedRealtime() < deadline
-                    ) {
-                        delay(50)
-                    }
-                    if (VoiceListenerService.isSessionRunning()) {
-                        val message = "No se pudo pausar la escucha. Inténtalo de nuevo."
-                        _keywordTrainingState.value = KeywordTrainingState.Error(
-                            message,
-                            _trainedWakeWords.value
-                        )
-                        showToast(message)
-                        return@launch
-                    }
-                    delay(150)
-                }
-
-                _keywordTrainingState.value = KeywordTrainingState.Recording(
-                    takeIndex = 1,
-                    totalTakes = takeCount,
-                    secondsLeft = 3,
-                    partialText = "",
-                    captured = _trainedWakeWords.value
-                )
-                KeywordTrainingRecorder.capture(
-                    context = app,
-                    takeCount = takeCount,
-                    onProgress = { progress ->
-                        _keywordTrainingState.value = KeywordTrainingState.Recording(
-                            takeIndex = progress.takeIndex,
-                            totalTakes = progress.totalTakes,
-                            secondsLeft = progress.secondsLeft,
-                            partialText = progress.partialText,
-                            captured = _trainedWakeWords.value
-                        )
-                    },
-                    onCaptured = { variant ->
-                        val updated = RecognitionModeRepository.addTrainedWakeWord(app, variant)
-                        _trainedWakeWords.value = updated
-                        val current = _keywordTrainingState.value
-                        if (current is KeywordTrainingState.Recording) {
-                            _keywordTrainingState.value = current.copy(captured = updated)
-                        }
-                    }
-                )
-                _keywordTrainingState.value = KeywordTrainingState.Finished(
-                    _trainedWakeWords.value
-                )
-                showToast(
-                    "Entrenamiento finalizado: ${_trainedWakeWords.value.size} variante(s)."
-                )
-            } catch (e: CancellationException) {
-                _keywordTrainingState.value = KeywordTrainingState.Idle
-                throw e
-            } catch (e: Exception) {
-                val message = e.message?.takeIf { it.isNotBlank() }
-                    ?: "No se pudo entrenar la palabra clave."
-                _keywordTrainingState.value = KeywordTrainingState.Error(
-                    message,
-                    _trainedWakeWords.value
-                )
-                showToast(message)
-            } finally {
-                if (pausedService) {
-                    startListening()
-                }
-            }
-        }
-    }
-
-    fun removeTrainedWakeWord(word: String) {
-        val updated = RecognitionModeRepository.removeTrainedWakeWord(app, word)
-        updateKeywordCaptured(updated)
-    }
-
-    private fun updateKeywordCaptured(updated: List<String>) {
-        _trainedWakeWords.value = updated
-        _keywordTrainingState.value = when (val current = _keywordTrainingState.value) {
-            is KeywordTrainingState.Recording -> current.copy(captured = updated)
-            is KeywordTrainingState.Finished -> current.copy(captured = updated)
-            is KeywordTrainingState.Error -> current.copy(captured = updated)
-            else -> current
-        }
-    }
-
-    fun cancelKeywordTraining() {
-        keywordTrainingJob?.cancel()
-        keywordTrainingJob = null
-        _keywordTrainingState.value = KeywordTrainingState.Idle
-    }
-
-    fun resetKeywordTrainingState() {
-        if (_keywordTrainingState.value !is KeywordTrainingState.Recording &&
-            _keywordTrainingState.value !is KeywordTrainingState.Preparing
-        ) {
-            _keywordTrainingState.value = KeywordTrainingState.Idle
         }
     }
 

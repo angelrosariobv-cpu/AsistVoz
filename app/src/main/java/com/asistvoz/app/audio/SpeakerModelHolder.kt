@@ -33,4 +33,47 @@ object SpeakerModelHolder {
         cached = loaded
         return loaded
     }
+
+    /**
+     * Extrae puntualmente el vector x-vector `spk` de un bloque de audio PCM
+     * 16 kHz con un Recognizer temporal (no continuo). Devuelve null si no hay
+     * vector válido.
+     */
+    fun extractSpkVector(
+        context: Context,
+        model: org.vosk.Model,
+        pcm: ShortArray,
+        sampleCount: Int = pcm.size
+    ): FloatArray? {
+        if (sampleCount <= 0) return null
+        val speakerModel = runCatching { get(context) }.getOrNull() ?: return null
+        val recognizer = runCatching {
+            org.vosk.Recognizer(model, AudioKeywordMatcher.SAMPLE_RATE.toFloat()).apply {
+                setSpeakerModel(speakerModel)
+            }
+        }.getOrNull() ?: return null
+        return try {
+            recognizer.acceptWaveForm(pcm, sampleCount)
+            val finalJson = runCatching { recognizer.finalResult }.getOrNull()
+            parseSpk(finalJson)
+        } catch (e: Exception) {
+            null
+        } finally {
+            runCatching { recognizer.close() }
+        }
+    }
+
+    private fun parseSpk(json: String?): FloatArray? {
+        if (json.isNullOrBlank()) return null
+        val obj = runCatching { org.json.JSONObject(json) }.getOrNull() ?: return null
+        val array = obj.optJSONArray("spk") ?: return null
+        if (array.length() == 0) return null
+        val out = FloatArray(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.optDouble(i, Double.NaN)
+            if (value.isNaN() || value.isInfinite()) return null
+            out[i] = value.toFloat()
+        }
+        return out
+    }
 }

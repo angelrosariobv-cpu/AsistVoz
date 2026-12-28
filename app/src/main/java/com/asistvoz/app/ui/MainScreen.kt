@@ -154,10 +154,10 @@ fun MainScreen(viewModel: MainViewModel) {
     val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
     val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
     val ignoreMultimedia by viewModel.ignoreMultimedia.collectAsStateWithLifecycle()
-    val wakeWordEnabled by viewModel.wakeWordEnabled.collectAsStateWithLifecycle()
-    val wakeWords by viewModel.wakeWords.collectAsStateWithLifecycle()
-    val trainedWakeWords by viewModel.trainedWakeWords.collectAsStateWithLifecycle()
-    val keywordTrainingState by viewModel.keywordTrainingState.collectAsStateWithLifecycle()
+    val hasKeywordTemplates by viewModel.hasKeywordTemplates.collectAsStateWithLifecycle()
+    val keywordTemplateCount by viewModel.keywordTemplateCount.collectAsStateWithLifecycle()
+    val keywordTemplateCaptureState by viewModel.keywordTemplateCaptureState
+        .collectAsStateWithLifecycle()
     val floatingBubbleEnabled by viewModel.floatingBubbleEnabled.collectAsStateWithLifecycle()
     val voiceKeyEnabled by viewModel.voiceKeyEnabled.collectAsStateWithLifecycle()
     val voiceKeyThreshold by viewModel.voiceKeyThreshold.collectAsStateWithLifecycle()
@@ -176,7 +176,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var slangToDelete by remember { mutableStateOf<SlangEntry?>(null) }
     var showGrammarDialog by remember { mutableStateOf(false) }
     var showVoiceKeyDialog by remember { mutableStateOf(false) }
-    var showKeywordDialog by remember { mutableStateOf(false) }
+    var showKeywordTemplateDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -588,14 +588,12 @@ fun MainScreen(viewModel: MainViewModel) {
 
                 item {
                     WakeWordCard(
-                        enabled = wakeWordEnabled,
-                        wakeWords = wakeWords,
-                        trainedWakeWords = trainedWakeWords,
-                        onToggle = { viewModel.setWakeWordEnabled(it) },
-                        onWakeWordsChange = { viewModel.setWakeWords(it) },
-                        onTrainKeyword = {
-                            showKeywordDialog = true
-                            viewModel.trainKeyword()
+                        hasTemplates = hasKeywordTemplates,
+                        templateCount = keywordTemplateCount,
+                        captureState = keywordTemplateCaptureState,
+                        onCapture = {
+                            showKeywordTemplateDialog = true
+                            viewModel.captureKeywordTemplates()
                         }
                     )
                 }
@@ -827,15 +825,14 @@ fun MainScreen(viewModel: MainViewModel) {
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
-                    if (voice.freeMode) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Modo Libre permanente: Vosk escucha SIEMPRE sin gramática restringida. " +
-                                "Esta lista es solo informativa y no se pasa al reconocedor.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "El motor en 2 etapas detecta la palabra clave por audio en reposo " +
+                            "y solo entonces aplica esta gramática restringida durante 5 s. " +
+                            "Esta lista es informativa.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
                     Spacer(Modifier.height(8.dp))
                     if (grammarPhrases.isEmpty()) {
                         Text(
@@ -877,19 +874,17 @@ fun MainScreen(viewModel: MainViewModel) {
         )
     }
 
-    if (showKeywordDialog) {
-        KeywordTrainingDialog(
-            state = keywordTrainingState,
+    if (showKeywordTemplateDialog) {
+        KeywordTemplateDialog(
+            state = keywordTemplateCaptureState,
+            onRetry = { viewModel.captureKeywordTemplates() },
             onCancel = {
-                viewModel.cancelKeywordTraining()
-                showKeywordDialog = false
+                viewModel.cancelKeywordTemplateCapture()
+                showKeywordTemplateDialog = false
             },
-            onRetry = { viewModel.trainKeyword() },
-            onRepeatTake = { viewModel.repeatKeywordTake() },
-            onRemoveVariant = { viewModel.removeTrainedWakeWord(it) },
             onClose = {
-                viewModel.resetKeywordTrainingState()
-                showKeywordDialog = false
+                viewModel.resetKeywordTemplateCaptureState()
+                showKeywordTemplateDialog = false
             }
         )
     }
@@ -1352,20 +1347,11 @@ private fun LastPhraseCard(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = if (freeMode) {
-                    "Modo Libre permanente (sin gramática) | " +
-                        "${grammarStats.phraseCount} frases configuradas | " +
-                        "${grammarStats.aliasCount} alias"
-                } else {
-                    "Comandos configurados: ${grammarStats.phraseCount} frases | " +
-                        "${grammarStats.aliasCount} alias"
-                },
+                text = "Motor 2 etapas: reposo acústico (palabra clave) + ventana de comandos 5 s | " +
+                    "${grammarStats.phraseCount} frases configuradas | " +
+                    "${grammarStats.aliasCount} alias",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (freeMode) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
-                }
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
             )
             TextButton(
                 onClick = onShowGrammar,
@@ -1481,47 +1467,17 @@ private fun IgnoreMultimediaCard(
     }
 }
 
-private fun parseWakeWordsDraft(raw: String): List<String> =
-    raw.split(',', ';', '\n')
-        .map { TextNormalizer.normalizePhrase(it) }
-        .filter { it.isNotEmpty() }
-        .distinct()
-
 @Composable
 private fun WakeWordCard(
-    enabled: Boolean,
-    wakeWords: List<String>,
-    trainedWakeWords: List<String>,
-    onToggle: (Boolean) -> Unit,
-    onWakeWordsChange: (String) -> Unit,
-    onTrainKeyword: () -> Unit
+    hasTemplates: Boolean,
+    templateCount: Int,
+    captureState: KeywordTemplateCaptureState,
+    onCapture: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
-    var draft by remember { mutableStateOf(wakeWords.joinToString(", ")) }
-
-    // Mantiene el campo sincronizado si la lista guardada cambia fuera.
-    LaunchedEffect(wakeWords) {
-        if (parseWakeWordsDraft(draft) != wakeWords) {
-            draft = wakeWords.joinToString(", ")
-        }
-    }
-
-    // Guardado con pequeña espera para no escribir en cada tecla.
-    LaunchedEffect(draft) {
-        val normalized = parseWakeWordsDraft(draft)
-        if (normalized.isEmpty()) {
-            delay(600)
-            if (parseWakeWordsDraft(draft).isEmpty()) {
-                draft = wakeWords.joinToString(", ")
-            }
-            return@LaunchedEffect
-        }
-        if (normalized != wakeWords) {
-            delay(600)
-            onWakeWordsChange(draft)
-        }
-    }
+    val busy = captureState is KeywordTemplateCaptureState.Preparing ||
+        captureState is KeywordTemplateCaptureState.Recording
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1530,7 +1486,7 @@ private fun WakeWordCard(
         contentColor = colors.onSurface,
         border = BorderStroke(
             1.dp,
-            if (enabled) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+            if (hasTemplates) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
         )
     ) {
         Column(
@@ -1538,83 +1494,83 @@ private fun WakeWordCard(
                 .fillMaxWidth()
                 .padding(16.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Palabra de activación (Jarvis)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Motor en 2 etapas: en reposo solo se compara el audio contra tu plantilla " +
+                    "acústica de «Jarvis» (MFCC + DTW) y tu Llave de voz; al detectarla se abre " +
+                    "una ventana de comandos restringida de 5 s. Sin alias de texto ni modo libre " +
+                    "permanente.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (hasTemplates) {
+                    "Plantilla acústica lista: $templateCount toma(s) grabada(s) de «Jarvis»."
+                } else {
+                    "Sin plantilla acústica: graba «Jarvis» 3 veces para activar la escucha continua."
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (hasTemplates) colors.primary else colors.error
+            )
+            when (captureState) {
+                is KeywordTemplateCaptureState.Preparing -> {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Exigir palabra de activación",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Opcional y persistente. Si está activa, la frase debe contener " +
-                            "uno de estos alias exactos como palabra completa antes del comando. " +
-                            "La escucha continua usa Modo Libre sin gramática forzada.",
+                        text = "Preparando micrófono y pausando la escucha…",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = { checked ->
-                        if (checked) onWakeWordsChange(draft)
-                        onToggle(checked)
-                    }
-                )
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { draft = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Palabras de activación (alias separados por coma)") },
-                placeholder = { Text("jarvis, yarvis, yarbis") },
-                supportingText = {
+                is KeywordTemplateCaptureState.Recording -> {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        if (enabled && parseWakeWordsDraft(draft).isEmpty()) {
-                            "Escribe al menos un alias válido (ej. jarvis, yarvis, yarbis)."
-                        } else {
-                            "Coincidencia exacta por palabra completa (regex \\b(alias1|alias2)\\b). " +
-                                "Prohibidos prefijos, subcadenas o coincidencias difusas: " +
-                                "«jabón», «jacinto» o «jamás» se descartan."
-                        }
+                        text = "Grabando toma ${captureState.takeIndex} de ${captureState.totalTakes} · " +
+                            "${captureState.secondsLeft} s",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary
                     )
-                },
-                singleLine = false,
-                maxLines = 2,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None
-                )
-            )
-
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = if (trainedWakeWords.isNotEmpty()) {
-                    "Variantes entrenadas activas (${trainedWakeWords.size}): " +
-                        trainedWakeWords.joinToString(", ") +
-                        ". Se usarán en lugar de los alias manuales."
-                } else {
-                    "Sin variantes entrenadas: se usarán los alias manuales de arriba."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (trainedWakeWords.isNotEmpty()) {
-                    colors.primary
-                } else {
-                    colors.onSurfaceVariant
                 }
-            )
+                is KeywordTemplateCaptureState.Success -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Plantilla acústica guardada (${captureState.count} tomas).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.primary
+                    )
+                }
+                is KeywordTemplateCaptureState.Error -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = captureState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.error
+                    )
+                }
+                KeywordTemplateCaptureState.Idle -> Unit
+            }
             Spacer(Modifier.height(8.dp))
             OutlinedButton(
-                onClick = onTrainKeyword,
+                onClick = onCapture,
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Text("🎯 Entrenar palabra clave (5 tomas)")
+                Text("Grabar palabra clave (3 tomas)")
             }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Cada toma dura ~1,5 s. Di «Jarvis» con voz normal.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
         }
     }
 }
@@ -2330,25 +2286,17 @@ private fun LoopStopBanner(onStop: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeywordTrainingDialog(
-    state: KeywordTrainingState,
-    onCancel: () -> Unit,
+private fun KeywordTemplateDialog(
+    state: KeywordTemplateCaptureState,
     onRetry: () -> Unit,
-    onRepeatTake: () -> Unit,
-    onRemoveVariant: (String) -> Unit,
+    onCancel: () -> Unit,
     onClose: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val busy = state is KeywordTrainingState.Preparing ||
-        state is KeywordTrainingState.Recording
-    val captured = when (state) {
-        is KeywordTrainingState.Recording -> state.captured
-        is KeywordTrainingState.Finished -> state.captured
-        is KeywordTrainingState.Error -> state.captured
-        else -> emptyList()
-    }
+    val neonGreen = Color(0xFF00FF1A)
+    val busy = state is KeywordTemplateCaptureState.Preparing ||
+        state is KeywordTemplateCaptureState.Recording
 
     Dialog(
         onDismissRequest = { if (!busy) onClose() },
@@ -2375,20 +2323,20 @@ private fun KeywordTrainingDialog(
                         .padding(20.dp)
                 ) {
                     Text(
-                        text = "Entrenar palabra clave",
+                        text = "Grabar palabra clave",
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Di tu palabra clave (por ejemplo «Jarvis») 5 veces seguidas, una toma cada ~2,5 s. Vosk escuchará en Modo Libre y guardará la transcripción cruda real de cada toma como variante exacta.",
+                        text = "Di «Jarvis» 3 veces en voz normal, una toma de ~1,5 s cada una. " +
+                            "Se guardará una plantilla acústica normalizada (MFCC + DTW) y el vector spk de cada toma para detectar la palabra clave por audio.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
-                    Spacer(Modifier.height(12.dp))
-
+                    Spacer(Modifier.height(16.dp))
                     when (state) {
-                        is KeywordTrainingState.Preparing -> {
+                        is KeywordTemplateCaptureState.Preparing -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
@@ -2404,37 +2352,58 @@ private fun KeywordTrainingDialog(
                             }
                         }
 
-                        is KeywordTrainingState.Recording -> {
+                        is KeywordTemplateCaptureState.Recording -> {
                             Text(
-                                text = "Toma ${state.takeIndex} de ${state.totalTakes} · " +
-                                    "${state.secondsLeft} s",
-                                style = MaterialTheme.typography.titleMedium,
+                                text = "Toma ${state.takeIndex} de ${state.totalTakes}",
+                                style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.primary
+                                color = neonGreen
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Di ahora: «Jarvis»",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                text = "Di ahora tu palabra clave (ej. «Jarvis»). " +
-                                    "Vosk oyó: ${state.partialText.ifBlank { "…" }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant
+                                text = "${state.secondsLeft} s restantes · " +
+                                    "capturadas ${state.captured} de ${state.totalTakes}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary
                             )
+                            Spacer(Modifier.height(8.dp))
+                            val total = state.totalTakes.coerceAtLeast(1)
+                            val ratio = state.captured.toFloat() / total.toFloat()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(ratio.coerceIn(0.01f, 1f))
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.primary)
+                                )
+                            }
                         }
 
-                        is KeywordTrainingState.Finished -> {
+                        is KeywordTemplateCaptureState.Success -> {
                             Text(
-                                text = if (state.captured.isEmpty()) {
-                                    "Entrenamiento completado, pero no se capturó ninguna variante. Prueba a repetir una toma."
-                                } else {
-                                    "Entrenamiento completado. Variantes capturadas:"
-                                },
+                                text = "¡Plantilla acústica guardada! ${state.count} tomas listas " +
+                                    "para la Etapa 1 (reposo).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primary
                             )
                         }
 
-                        is KeywordTrainingState.Error -> {
+                        is KeywordTemplateCaptureState.Error -> {
                             Text(
                                 text = state.message,
                                 style = MaterialTheme.typography.bodyMedium,
@@ -2442,49 +2411,15 @@ private fun KeywordTrainingDialog(
                             )
                         }
 
-                        KeywordTrainingState.Idle -> {
+                        KeywordTemplateCaptureState.Idle -> {
                             Text(
-                                text = "Listo para entrenar la palabra clave.",
+                                text = "Listo para grabar «Jarvis» 3 veces.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = "Variantes capturadas (${captured.size})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    if (captured.isEmpty()) {
-                        Text(
-                            text = "Aún no hay variantes capturadas.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
-                        )
-                    } else {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            captured.forEach { variant ->
-                                CapturedVariantChip(
-                                    variant = variant,
-                                    onRemove = { onRemoveVariant(variant) }
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Estas variantes sustituyen a los alias manuales mientras exista al menos una. Pulsa la × de una toma rara para quitarla.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(18.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
@@ -2500,39 +2435,16 @@ private fun KeywordTrainingDialog(
                                 }
                             }
 
-                            state is KeywordTrainingState.Error -> {
+                            state is KeywordTemplateCaptureState.Error -> {
                                 TextButton(onClick = onClose) {
                                     Text("Cerrar")
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                OutlinedButton(
-                                    onClick = onRepeatTake,
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Text("Añadir una toma")
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 Button(
                                     onClick = onRetry,
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
-                                    Text("Reintentar")
-                                }
-                            }
-
-                            state is KeywordTrainingState.Finished -> {
-                                OutlinedButton(
-                                    onClick = onRepeatTake,
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Text("Añadir otra toma")
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                Button(
-                                    onClick = onClose,
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Text("Cerrar")
+                                    Text("Reintentar grabación")
                                 }
                             }
 
@@ -2547,42 +2459,6 @@ private fun KeywordTrainingDialog(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CapturedVariantChip(
-    variant: String,
-    onRemove: () -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = colors.primary,
-        contentColor = colors.onPrimary
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = variant,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.width(2.dp))
-            IconButton(
-                onClick = onRemove,
-                modifier = Modifier.size(24.dp)
-            ) {
-                Text(
-                    text = "×",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.onPrimary
-                )
             }
         }
     }
