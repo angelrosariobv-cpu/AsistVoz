@@ -336,6 +336,10 @@ class VoiceListenerService : Service() {
                 when (runWakeStage(record, model, speakerModel, templates)) {
                     Stage1Result.WAKE -> {
                         vibrateShort()
+                        // Descartar el final de «Jarvis» (-vis) antes de abrir
+                        // el Recognizer de Etapa 2 para que no se cuele como
+                        // «avisa» al inicio del comando.
+                        discardAudioBeforeCommand(record)
                         VoiceStateStore.setActionFeedback(
                             "Palabra clave detectada. Di tu comando (5 s)…"
                         )
@@ -629,6 +633,24 @@ class VoiceListenerService : Service() {
     }
 
     // ------------------------------------------------------- Etapa 2: comando
+
+    /** Lee y descarta audio del micrófono durante [WAKE_TO_COMMAND_FLUSH_MS]. */
+    private fun discardAudioBeforeCommand(record: AudioRecord) {
+        val scratch = ShortArray(CHUNK_SAMPLES)
+        val deadline = SystemClock.elapsedRealtime() + WAKE_TO_COMMAND_FLUSH_MS
+        while (sessionActive && !stopRequested.get()) {
+            val remainingMs = deadline - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) break
+            val want = ((remainingMs * SAMPLE_RATE) / 1000L)
+                .toInt()
+                .coerceIn(1, scratch.size)
+            val read = record.read(scratch, 0, want)
+            if (read < 0) {
+                if (stopRequested.get() || !sessionActive) break
+                throw IllegalStateException("Error al leer el micrófono (código $read).")
+            }
+        }
+    }
 
     private fun runCommandWindow(
         record: AudioRecord,
@@ -1185,6 +1207,7 @@ class VoiceListenerService : Service() {
         private const val MAX_RING_FRAMES = 200
         private const val MAX_MATCH_FRAMES = 190
         private const val COMMAND_WINDOW_MS = 5000L
+        private const val WAKE_TO_COMMAND_FLUSH_MS = 350L
         private const val WAKE_REJECT_COOLDOWN_MS = 350L
         private const val WAKE_DIAG_INTERVAL_MS = 250L
         private const val COOLDOWN_MS = 2000L
