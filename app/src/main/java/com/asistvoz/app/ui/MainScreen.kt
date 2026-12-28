@@ -158,6 +158,8 @@ fun MainScreen(viewModel: MainViewModel) {
     val keywordTemplateCount by viewModel.keywordTemplateCount.collectAsStateWithLifecycle()
     val keywordTemplateCaptureState by viewModel.keywordTemplateCaptureState
         .collectAsStateWithLifecycle()
+    val wakeDtwThreshold by viewModel.wakeDtwThreshold.collectAsStateWithLifecycle()
+    val voiceKeyOnStage1 by viewModel.voiceKeyOnStage1.collectAsStateWithLifecycle()
     val floatingBubbleEnabled by viewModel.floatingBubbleEnabled.collectAsStateWithLifecycle()
     val voiceKeyEnabled by viewModel.voiceKeyEnabled.collectAsStateWithLifecycle()
     val voiceKeyThreshold by viewModel.voiceKeyThreshold.collectAsStateWithLifecycle()
@@ -575,6 +577,7 @@ fun MainScreen(viewModel: MainViewModel) {
                         freeMode = voice.freeMode,
                         voiceKeyEnabled = voiceKeyEnabled,
                         voiceSimilarityPercent = voice.lastVoiceSimilarityPercent,
+                        wakeDiagnostic = voice.wakeDiagnostic,
                         onShowGrammar = { showGrammarDialog = true }
                     )
                 }
@@ -591,10 +594,14 @@ fun MainScreen(viewModel: MainViewModel) {
                         hasTemplates = hasKeywordTemplates,
                         templateCount = keywordTemplateCount,
                         captureState = keywordTemplateCaptureState,
+                        dtwThreshold = wakeDtwThreshold,
+                        voiceKeyOnStage1 = voiceKeyOnStage1,
                         onCapture = {
                             showKeywordTemplateDialog = true
                             viewModel.captureKeywordTemplates()
-                        }
+                        },
+                        onDtwThresholdChange = { viewModel.setWakeDtwThreshold(it) },
+                        onVoiceKeyOnStage1Change = { viewModel.setVoiceKeyOnStage1(it) }
                     )
                 }
 
@@ -1268,6 +1275,7 @@ private fun LastPhraseCard(
     freeMode: Boolean,
     voiceKeyEnabled: Boolean,
     voiceSimilarityPercent: Int?,
+    wakeDiagnostic: String,
     onShowGrammar: () -> Unit
 ) {
     val hasPhrase = lastPhrase.isNotBlank()
@@ -1327,6 +1335,15 @@ private fun LastPhraseCard(
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (wakeDiagnostic.isNotBlank()) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = wakeDiagnostic,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f)
                 )
             }
             Spacer(Modifier.height(6.dp))
@@ -1472,12 +1489,20 @@ private fun WakeWordCard(
     hasTemplates: Boolean,
     templateCount: Int,
     captureState: KeywordTemplateCaptureState,
-    onCapture: () -> Unit
+    dtwThreshold: Float,
+    voiceKeyOnStage1: Boolean,
+    onCapture: () -> Unit,
+    onDtwThresholdChange: (Float) -> Unit,
+    onVoiceKeyOnStage1Change: (Boolean) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(20.dp)
     val busy = captureState is KeywordTemplateCaptureState.Preparing ||
         captureState is KeywordTemplateCaptureState.Recording
+    var dtwDraft by remember { mutableStateOf(dtwThreshold) }
+    LaunchedEffect(dtwThreshold) {
+        if (dtwDraft != dtwThreshold) dtwDraft = dtwThreshold
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1501,10 +1526,10 @@ private fun WakeWordCard(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Motor en 2 etapas: en reposo solo se compara el audio contra tu plantilla " +
-                    "acústica de «Jarvis» (MFCC + DTW) y tu Llave de voz; al detectarla se abre " +
-                    "una ventana de comandos restringida de 5 s. Sin alias de texto ni modo libre " +
-                    "permanente.",
+                text = "Motor en 2 etapas: en reposo se compara el audio contra tu plantilla " +
+                    "acústica de «Jarvis» (MFCC + DTW); al detectarla se abre una ventana de " +
+                    "comandos restringida de 5 s. La Llave de voz filtra el comando completo en " +
+                    "Etapa 2 (y opcionalmente también en Etapa 1).",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
@@ -1571,6 +1596,51 @@ private fun WakeWordCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Sensibilidad «Jarvis» (DTW): " +
+                    "${(dtwDraft.coerceIn(0.25f, 0.75f) * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+            Slider(
+                value = dtwDraft.coerceIn(0.25f, 0.75f),
+                onValueChange = { dtwDraft = it.coerceIn(0.25f, 0.75f) },
+                onValueChangeFinished = { onDtwThresholdChange(dtwDraft) },
+                valueRange = 0.25f..0.75f
+            )
+            Text(
+                text = "Más bajo = más permisivo; más alto = más estricto. Por defecto 42% (rango 25% a 75%). Se aplica en vivo sin regrabar las tomas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Exigir Llave de voz también en Etapa 1 («Jarvis»)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Desactivado por defecto: en reposo solo se evalúa la plantilla MFCC + DTW; " +
+                            "la Llave de voz sigue filtrando el comando completo en la Etapa 2.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = voiceKeyOnStage1,
+                    onCheckedChange = onVoiceKeyOnStage1Change
+                )
+            }
         }
     }
 }

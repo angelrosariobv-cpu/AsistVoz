@@ -1,6 +1,8 @@
 package com.asistvoz.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import com.asistvoz.app.audio.AudioKeywordMatcher
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -19,9 +21,53 @@ object KeywordTemplateRepository {
 
     private const val PREFS_NAME = "asistvoz_keyword_templates"
     private const val KEY_TEMPLATES = "templates_v1"
+    private const val KEY_WAKE_DTW_THRESHOLD = "wake_dtw_threshold"
+    private const val KEY_VOICE_KEY_ON_STAGE1 = "voice_key_on_stage1"
+
+    const val DEFAULT_WAKE_DTW_THRESHOLD = AudioKeywordMatcher.DEFAULT_MATCH_THRESHOLD
+    const val MIN_WAKE_DTW_THRESHOLD = 0.25f
+    const val MAX_WAKE_DTW_THRESHOLD = 0.75f
 
     private fun prefs(context: Context) = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** Umbral DTW en vivo para la Etapa 1 (0.25–0.75, por defecto 0.42). */
+    fun wakeDtwThreshold(context: Context): Float = prefs(context)
+        .getFloat(KEY_WAKE_DTW_THRESHOLD, DEFAULT_WAKE_DTW_THRESHOLD)
+        .coerceIn(MIN_WAKE_DTW_THRESHOLD, MAX_WAKE_DTW_THRESHOLD)
+
+    fun setWakeDtwThreshold(context: Context, value: Float): Float {
+        val clamped = value.coerceIn(MIN_WAKE_DTW_THRESHOLD, MAX_WAKE_DTW_THRESHOLD)
+        prefs(context).edit().putFloat(KEY_WAKE_DTW_THRESHOLD, clamped).apply()
+        return clamped
+    }
+
+    /** Si true, la Llave de voz también filtra en Etapa 1 con umbral permisivo. */
+    fun isVoiceKeyOnStage1(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_VOICE_KEY_ON_STAGE1, false)
+
+    fun setVoiceKeyOnStage1(context: Context, enabled: Boolean): Boolean {
+        prefs(context).edit().putBoolean(KEY_VOICE_KEY_ON_STAGE1, enabled).apply()
+        return enabled
+    }
+
+    /**
+     * Registra un callback para detectar cambios en vivo de la configuración
+     * de la Etapa 1 sin reiniciar la app ni regrabar las plantillas.
+     */
+    fun registerChangeListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterChangeListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
+    }
 
     fun hasTemplates(context: Context): Boolean {
         val raw = prefs(context).getString(KEY_TEMPLATES, null)

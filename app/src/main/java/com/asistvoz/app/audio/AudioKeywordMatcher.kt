@@ -16,6 +16,14 @@ data class AudioFeatureFrame(
     val energy: Float
 )
 
+/** Diagnóstico del emparejamiento acústico de Etapa 1. */
+data class KeywordMatchResult(
+    val bestScore: Float,
+    val bestTemplateIndex: Int,
+    val candidateFrames: Int,
+    val rejectedByDuration: Boolean
+)
+
 /**
  * Motor acústico ligero en Kotlin para la Etapa 1 (reposo):
  * - Extrae MFCC (13 coeficientes) de audio PCM 16 kHz mono en tramas de 25 ms
@@ -36,7 +44,10 @@ object AudioKeywordMatcher {
     private const val MIN_ACTIVE_FRAMES = 12
     private const val MAX_TEMPLATE_FRAMES = 170
     private const val MAX_MATCH_FRAMES = 190
-    const val DEFAULT_MATCH_THRESHOLD = 0.58f
+    const val DEFAULT_MATCH_THRESHOLD = 0.42f
+    const val TRIM_ENERGY_RATIO = 0.015f
+    private const val MIN_DURATION_RATIO = 0.35f
+    private const val MAX_DURATION_RATIO = 2.6f
 
     private val window: FloatArray = FloatArray(FRAME_SIZE) { index ->
         (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1))).toFloat()
@@ -193,7 +204,7 @@ object AudioKeywordMatcher {
         var maxEnergy = 0f
         for (frame in frames) if (frame.energy > maxEnergy) maxEnergy = frame.energy
         if (maxEnergy < 4f) return null
-        val threshold = maxEnergy * 0.025f
+        val threshold = maxEnergy * TRIM_ENERGY_RATIO
         var first = -1
         var last = -1
         for (index in frames.indices) {
@@ -238,21 +249,42 @@ object AudioKeywordMatcher {
     /**
      * Mejor similitud (0..1) entre la ventana activa y las plantillas
      * guardadas usando DTW normalizado y una puerta de duración relativa.
+     * Devuelve el máximo contra cualquiera de las plantillas (nunca el
+     * promedio) junto con el diagnóstico del intento.
      */
     fun bestTemplateSimilarity(
         activeFeatures: List<FloatArray>,
         templates: List<List<FloatArray>>
-    ): Float {
-        if (activeFeatures.isEmpty() || templates.isEmpty()) return 0f
+    ): KeywordMatchResult {
+        val candidateFrames = activeFeatures.size
+        if (activeFeatures.isEmpty() || templates.isEmpty()) {
+            return KeywordMatchResult(
+                bestScore = 0f,
+                bestTemplateIndex = -1,
+                candidateFrames = candidateFrames,
+                rejectedByDuration = false
+            )
+        }
         var best = 0f
-        for (template in templates) {
+        var bestIndex = -1
+        var anyDurationValid = false
+        for ((index, template) in templates.withIndex()) {
             if (template.isEmpty()) continue
             val ratio = activeFeatures.size.toFloat() / template.size.toFloat()
-            if (ratio < 0.45f || ratio > 2.2f) continue
+            if (ratio < MIN_DURATION_RATIO || ratio > MAX_DURATION_RATIO) continue
+            anyDurationValid = true
             val similarity = dtwSimilarity(activeFeatures, template)
-            if (similarity > best) best = similarity
+            if (bestIndex < 0 || similarity > best) {
+                best = similarity
+                bestIndex = index
+            }
         }
-        return best
+        return KeywordMatchResult(
+            bestScore = best,
+            bestTemplateIndex = bestIndex,
+            candidateFrames = candidateFrames,
+            rejectedByDuration = !anyDurationValid
+        )
     }
 
     /** Similitud DTW normalizada (1 = idéntico, 0 = muy distinto). */

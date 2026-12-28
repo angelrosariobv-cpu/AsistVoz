@@ -63,15 +63,18 @@ import kotlin.math.roundToInt
  * - Extrae MFCC en Kotlin y compara ventanas activas contra las 3 plantillas
  *   acústicas grabadas de «Jarvis» mediante DTW (sin depender de la
  *   transcripción de texto de Vosk ni de modo libre continuo).
- * - Si la Llave de voz está activa, verifica el vector spk del audio candidato
- *   contra los centroides guardados; si no coincide, descarta en silencio.
+ * - La Llave de voz en Etapa 1 es opcional (voice_key_on_stage1): si está
+ *   activa, verifica el vector spk del audio candidato con umbral permisivo.
+ * - Cada evaluación deja telemetría en Logcat (tag AsistVozWake) y en
+ *   VoiceState para diagnosticar sin descartes ciegos.
  *
  * Etapa 2 — Ventana de comando (máximo 5 s):
  * - Vibración corta y reconocedor Vosk en modo gramática restringida con los
  *   comandos reales + SlangDictionary (sin prefijo de wake word).
  * - Cualquier resultado pasa primero por el filtro duro de voz (SpkModel); si
- *   falla se descarta en silencio. Si coincide un comando exacto, se ejecuta y
- *   se vuelve a la Etapa 1; si pasan 5 s sin comando, se vuelve en silencio.
+ *   falla se registra el motivo en Logcat y VoiceState. Si coincide un comando
+ *   exacto, se ejecuta y se vuelve a la Etapa 1; si pasan 5 s sin comando, se
+ *   vuelve en silencio.
  *
  * También conserva el modo rápido push-to-talk (burbuja/Tile/notificación),
  * que abre directamente la Etapa 2 en prioridad durante 5 s y silencia
@@ -374,79 +377,169 @@ class VoiceListenerService : Service() {
 
     // ------------------------------------------------------- Etapa 1: reposo
 
+    private data class WakeVoiceCheck(
+        val checked: Boolean,
+        val passed: Boolean,
+        val similarity: Float,
+        val threshold: Float
+    )
+
+    private data class WakeAcousticEvaluation(
+        val shouldEvaluate: Boolean,
+        val match: KeywordMatchResult
+    )
+
     private fun runWakeStage(
         record: AudioRecord,
         model: Model,
         speakerModel: org.vosk.SpeakerModel?,
         templates: List<List<FloatArray>>
     ): Stage1Result {
+        val appContext = applicationContext
         val frameRing = ArrayDeque<AudioFeatureFrame>()
         val pcmRing = ShortRingBuffer(SAMPLE_RATE * 2)
         val chunk = ShortArray(CHUNK_SAMPLES)
         var leftover = ShortArray(0)
         var lastRevisionCheckMs = 0L
         var lastRejectedAtMs = 0L
+        var lastDiagnosticAtMs = 0L
+        var lastDiagnosticText = ""
+        val configChanged = AtomicBoolean(false)
+        val configListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            configChanged.set(true)
+        }
+        KeywordTemplateRepository.registerChangeListener(appContext, configListener)
 
-        while (sessionActive && !stopRequested.get()) {
-            if (pushToTalkRequested.getAndSet(false)) return Stage1Result.PTT
-
-            val nowMs = SystemClock.elapsedRealtime()
-            if (nowMs - lastRevisionCheckMs >= 1000L) {
-                lastRevisionCheckMs = nowMs
-                val currentRevision = GrammarRevision.current(applicationContext)
-                if (reloadRequested.getAndSet(false) || currentRevision != loadedRevision) {
-                    loadedRevision = currentRevision
-                    val snapshot = loadGrammarSnapshot()
-                    applySnapshot(snapshot)
-                    Log.d(LOG_TAG, "Gramática de Etapa 2 actualizada: ${snapshot.grammarJson}")
-                }
+        fun publishDiagnostic(text: String, force: Boolean = false) {
+            val nowDiag = SystemClock.elapsedRealtime()
+            if (!force) {
+                if (nowDiag - lastDiagnosticAtMs < WAKE_DIAG_INTERVAL_MS) return
+                if (text == lastDiagnosticText) return
             }
-
-            val read = record.read(chunk, 0, chunk.size)
-            if (read < 0) {
-                if (stopRequested.get() || !sessionActive) return Stage1Result.STOP
-                throw IllegalStateException("Error al leer el micrófono (código $read).")
-            }
-            if (read == 0) continue
-
-            pcmRing.append(chunk, read)
-
-            val work = ShortArray(leftover.size + read)
-            System.arraycopy(leftover, 0, work, 0, leftover.size)
-            System.arraycopy(chunk, 0, work, leftover.size, read)
-            var start = 0
-            while (start + AudioKeywordMatcher.FRAME_SIZE <= work.size) {
-                frameRing.addLast(AudioKeywordMatcher.computeFrame(work, start))
-                if (frameRing.size > MAX_RING_FRAMES) frameRing.removeFirst()
-                start += AudioKeywordMatcher.HOP_SIZE
-            }
-            leftover = if (start < work.size) {
-                work.copyOfRange(start, work.size)
+            lastDiagnosticAtMs = nowDiag
+            lastDiagnosticText = text
+            VoiceStateStore.setWakeDiagnostic(text)
+            if (text.startsWith("Etapa 1 | ACEPTADO")) {
+                Log.i(WAKE_LOG_TAG, text)
             } else {
-                ShortArray(0)
+                Log.d(WAKE_LOG_TAG, text)
             }
+        }
 
-            val now = SystemClock.elapsedRealtime()
-            if (now - lastRejectedAtMs < WAKE_REJECT_COOLDOWN_MS) continue
-            val similarity = evaluateWakeSimilarity(frameRing, templates)
-            if (similarity < AudioKeywordMatcher.DEFAULT_MATCH_THRESHOLD) continue
+        try {
+            while (sessionActive && !stopRequested.get()) {
+                if (pushToTalkRequested.getAndSet(false)) return Stage1Result.PTT
 
-            Log.d(
-                LOG_TAG,
-                "Etapa 1: posible palabra clave (similitud acústica DTW=$similarity)"
-            )
-            val speakerOk = verifyWakeSpeaker(pcmRing, frameRing, model, speakerModel)
-            if (!speakerOk) {
-                // Filtro duro de voz: descartar en silencio y evitar reevaluar
-                // el mismo audio durante un breve periodo.
-                lastRejectedAtMs = now
-                frameRing.clear()
-                pcmRing.clear()
-                leftover = ShortArray(0)
-                continue
+                if (configChanged.getAndSet(false)) {
+                    val liveThreshold = KeywordTemplateRepository.wakeDtwThreshold(appContext)
+                    val stage1Voice = KeywordTemplateRepository.isVoiceKeyOnStage1(appContext)
+                    Log.i(
+                        WAKE_LOG_TAG,
+                        "Configuración Etapa 1 en vivo: DTW=${percent(liveThreshold)}% | " +
+                            "Voz en Etapa 1=${if (stage1Voice) "activada" else "desactivada"}"
+                    )
+                }
+
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs - lastRevisionCheckMs >= 1000L) {
+                    lastRevisionCheckMs = nowMs
+                    val currentRevision = GrammarRevision.current(applicationContext)
+                    if (reloadRequested.getAndSet(false) || currentRevision != loadedRevision) {
+                        loadedRevision = currentRevision
+                        val snapshot = loadGrammarSnapshot()
+                        applySnapshot(snapshot)
+                        Log.d(LOG_TAG, "Gramática de Etapa 2 actualizada: ${snapshot.grammarJson}")
+                    }
+                }
+
+                val read = record.read(chunk, 0, chunk.size)
+                if (read < 0) {
+                    if (stopRequested.get() || !sessionActive) return Stage1Result.STOP
+                    throw IllegalStateException("Error al leer el micrófono (código $read).")
+                }
+                if (read == 0) continue
+
+                pcmRing.append(chunk, read)
+
+                val work = ShortArray(leftover.size + read)
+                System.arraycopy(leftover, 0, work, 0, leftover.size)
+                System.arraycopy(chunk, 0, work, leftover.size, read)
+                var start = 0
+                while (start + AudioKeywordMatcher.FRAME_SIZE <= work.size) {
+                    frameRing.addLast(AudioKeywordMatcher.computeFrame(work, start))
+                    if (frameRing.size > MAX_RING_FRAMES) frameRing.removeFirst()
+                    start += AudioKeywordMatcher.HOP_SIZE
+                }
+                leftover = if (start < work.size) {
+                    work.copyOfRange(start, work.size)
+                } else {
+                    ShortArray(0)
+                }
+
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastRejectedAtMs < WAKE_REJECT_COOLDOWN_MS) continue
+                val evaluation = evaluateWakeSimilarity(frameRing, templates)
+                if (!evaluation.shouldEvaluate) continue
+
+                val match = evaluation.match
+                val dtwPercent = percent(match.bestScore)
+                val dtwThreshold = KeywordTemplateRepository.wakeDtwThreshold(appContext)
+                val thresholdPercent = percent(dtwThreshold)
+
+                if (match.rejectedByDuration) {
+                    publishDiagnostic(
+                        "Etapa 1 | Rechazado duración (tramas: ${match.candidateFrames})"
+                    )
+                    continue
+                }
+                if (match.bestScore < dtwThreshold) {
+                    publishDiagnostic(
+                        "Etapa 1 | Rechazado DTW: $dtwPercent% < $thresholdPercent% " +
+                            "(tramas: ${match.candidateFrames})"
+                    )
+                    continue
+                }
+
+                val voiceCheck = if (KeywordTemplateRepository.isVoiceKeyOnStage1(appContext)) {
+                    verifyWakeSpeaker(pcmRing, frameRing, model, speakerModel)
+                } else {
+                    WakeVoiceCheck(
+                        checked = false,
+                        passed = true,
+                        similarity = 0f,
+                        threshold = 0f
+                    )
+                }
+                if (!voiceCheck.passed) {
+                    val voicePercent = percent(voiceCheck.similarity)
+                    val voiceThresholdPercent = percent(voiceCheck.threshold)
+                    publishDiagnostic(
+                        "Etapa 1 | Rechazado voz: $voicePercent% < $voiceThresholdPercent% " +
+                            "(DTW: $dtwPercent%)",
+                        force = true
+                    )
+                    // Evitar reevaluar el mismo audio durante un breve periodo.
+                    lastRejectedAtMs = SystemClock.elapsedRealtime()
+                    frameRing.clear()
+                    pcmRing.clear()
+                    leftover = ShortArray(0)
+                    continue
+                }
+
+                val voiceLabel = if (voiceCheck.checked) {
+                    "${percent(voiceCheck.similarity)}%"
+                } else {
+                    "no exigida"
+                }
+                publishDiagnostic(
+                    "Etapa 1 | ACEPTADO | DTW: $dtwPercent% (≥ $thresholdPercent%) | " +
+                        "Voz: $voiceLabel",
+                    force = true
+                )
+                return Stage1Result.WAKE
             }
-            Log.d(LOG_TAG, "Etapa 1: palabra clave y voz validadas; abriendo Etapa 2")
-            return Stage1Result.WAKE
+        } finally {
+            KeywordTemplateRepository.unregisterChangeListener(appContext, configListener)
         }
         return Stage1Result.STOP
     }
@@ -454,21 +547,39 @@ class VoiceListenerService : Service() {
     private fun evaluateWakeSimilarity(
         frameRing: ArrayDeque<AudioFeatureFrame>,
         templates: List<List<FloatArray>>
-    ): Float {
-        if (frameRing.size < 12 || templates.isEmpty()) return 0f
+    ): WakeAcousticEvaluation {
+        val empty = WakeAcousticEvaluation(
+            shouldEvaluate = false,
+            match = KeywordMatchResult(0f, -1, 0, false)
+        )
+        if (frameRing.size < 12 || templates.isEmpty()) return empty
         val snapshot = frameRing.toList()
         var maxEnergy = 0f
         for (frame in snapshot) if (frame.energy > maxEnergy) maxEnergy = frame.energy
-        if (maxEnergy < 4f) return 0f
-        val threshold = maxEnergy * 0.025f
+        if (maxEnergy < 4f) return empty
+        val threshold = maxEnergy * AudioKeywordMatcher.TRIM_ENERGY_RATIO
         var lastActiveIndex = -1
         for (index in snapshot.indices) {
             if (snapshot[index].energy >= threshold) lastActiveIndex = index
         }
         // Solo evaluar si hubo voz reciente en los últimos ~450 ms.
-        if (lastActiveIndex < 0 || lastActiveIndex < snapshot.lastIndex - 45) return 0f
-        val active = AudioKeywordMatcher.trimAndNormalize(snapshot, MAX_MATCH_FRAMES) ?: return 0f
-        return AudioKeywordMatcher.bestTemplateSimilarity(active, templates)
+        if (lastActiveIndex < 0 || lastActiveIndex < snapshot.lastIndex - 45) return empty
+        val active = AudioKeywordMatcher.trimAndNormalize(snapshot, MAX_MATCH_FRAMES)
+        if (active == null) {
+            return WakeAcousticEvaluation(
+                shouldEvaluate = true,
+                match = KeywordMatchResult(
+                    bestScore = 0f,
+                    bestTemplateIndex = -1,
+                    candidateFrames = snapshot.size,
+                    rejectedByDuration = true
+                )
+            )
+        }
+        return WakeAcousticEvaluation(
+            shouldEvaluate = true,
+            match = AudioKeywordMatcher.bestTemplateSimilarity(active, templates)
+        )
     }
 
     private fun verifyWakeSpeaker(
@@ -476,35 +587,45 @@ class VoiceListenerService : Service() {
         frameRing: ArrayDeque<AudioFeatureFrame>,
         model: Model,
         speakerModel: org.vosk.SpeakerModel?
-    ): Boolean {
+    ): WakeVoiceCheck {
         val appContext = applicationContext
-        if (!VoiceKeyRepository.isEnabled(appContext)) return true
+        if (!VoiceKeyRepository.isEnabled(appContext)) {
+            return WakeVoiceCheck(false, true, 0f, 0f)
+        }
         val references = VoiceKeyRepository.loadVectors(appContext)
-        if (references.isEmpty()) return true
+        if (references.isEmpty()) {
+            return WakeVoiceCheck(false, true, 0f, 0f)
+        }
+        // Umbral permisivo de Etapa 1: como máximo 0.30 y 65 % del umbral normal.
+        val threshold = (VoiceKeyRepository.threshold(appContext) * 0.65f)
+            .coerceAtMost(0.30f)
         if (speakerModel == null) {
-            Log.w(LOG_TAG, "Llave de voz activa pero SpeakerModel no disponible; se rechaza")
-            return false
+            Log.w(WAKE_LOG_TAG, "Llave de voz activa pero SpeakerModel no disponible; se rechaza")
+            return WakeVoiceCheck(true, false, 0f, threshold)
         }
         val active = AudioKeywordMatcher.trimAndNormalize(frameRing.toList(), MAX_MATCH_FRAMES)
-            ?: return false
-        val durationSamples = active.size * AudioKeywordMatcher.HOP_SIZE +
-            AudioKeywordMatcher.FRAME_SIZE + 1600
+        val durationSamples = if (active != null) {
+            active.size * AudioKeywordMatcher.HOP_SIZE +
+                AudioKeywordMatcher.FRAME_SIZE + 1600
+        } else {
+            SAMPLE_RATE
+        }
         val sampleCount = durationSamples.coerceAtMost(pcmRing.size())
-        if (sampleCount < 1600) return false
+        if (sampleCount < 1600) {
+            return WakeVoiceCheck(true, false, 0f, threshold)
+        }
         val pcm = pcmRing.copyLast(sampleCount)
         val spk = SpeakerModelHolder.extractSpkVector(appContext, model, pcm, pcm.size)
         if (spk == null || spk.isEmpty()) {
-            Log.d(LOG_TAG, "Etapa 1: sin vector spk para verificar voz; se rechaza en silencio")
-            return false
+            return WakeVoiceCheck(true, false, 0f, threshold)
         }
         val similarity = SpeakerKeyMath.maxCosineSimilarity(spk, references)
-        val threshold = VoiceKeyRepository.threshold(appContext)
-        val percent = (similarity.coerceIn(0f, 1f) * 100f).roundToInt()
-        Log.d(
-            LOG_TAG,
-            "Etapa 1: similitud de voz=$similarity (${percent}%, umbral=$threshold)"
+        return WakeVoiceCheck(
+            checked = true,
+            passed = similarity >= threshold,
+            similarity = similarity,
+            threshold = threshold
         )
-        return similarity >= threshold
     }
 
     // ------------------------------------------------------- Etapa 2: comando
@@ -577,6 +698,7 @@ class VoiceListenerService : Service() {
 
     private fun processStage2Result(json: String, priority: Boolean): Boolean {
         val appContext = applicationContext
+        val rawText = parseTextField(json, "text")
         // Filtro duro de voz ANTES de evaluar texto/comandos.
         val voiceKeyActive = VoiceKeyRepository.isEnabled(appContext)
         val storedVectors = if (voiceKeyActive) {
@@ -588,27 +710,28 @@ class VoiceListenerService : Service() {
         if (voiceKeyActive && storedVectors.isNotEmpty()) {
             val speakerVector = parseSpeakerVector(json)
             if (speakerVector == null || speakerVector.isEmpty()) {
-                Log.d(LOG_TAG, "Etapa 2: resultado sin vector spk; descartado en silencio")
+                val diagnostic = "Etapa 2 | Sin vector de voz (clip corto) | «$rawText»"
+                Log.d(WAKE_LOG_TAG, diagnostic)
+                VoiceStateStore.setWakeDiagnostic(diagnostic)
                 return false
             }
             val similarity = SpeakerKeyMath.maxCosineSimilarity(speakerVector, storedVectors)
             val threshold = VoiceKeyRepository.threshold(appContext)
             if (similarity < threshold) {
-                Log.d(
-                    LOG_TAG,
-                    "Etapa 2: voz no coincide (maxSim=$similarity, umbral=$threshold); " +
-                        "audio descartado en silencio"
-                )
+                val diagnostic =
+                    "Etapa 2 | Rechazado por voz: ${percent(similarity)}% < " +
+                        "${percent(threshold)}% | «$rawText»"
+                Log.d(WAKE_LOG_TAG, diagnostic)
+                VoiceStateStore.setWakeDiagnostic(diagnostic)
                 return false
             }
-            similarityPercent = (similarity.coerceIn(0f, 1f) * 100f).roundToInt()
+            similarityPercent = percent(similarity)
             Log.d(
                 LOG_TAG,
                 "Etapa 2: voz verificada (maxSim=$similarity, umbral=$threshold, $similarityPercent%)"
             )
         }
 
-        val rawText = parseTextField(json, "text")
         if (rawText.isEmpty()) return false
         val normalized = TextNormalizer.normalizePhrase(rawText)
         if (normalized.isEmpty() ||
@@ -893,6 +1016,9 @@ class VoiceListenerService : Service() {
         audioManager?.isMusicActive == true
     }.getOrDefault(false)
 
+    private fun percent(value: Float): Int =
+        (value.coerceIn(0f, 1f) * 100f).roundToInt()
+
     private fun parseTextField(json: String, key: String): String =
         runCatching { JSONObject(json).optString(key, "") }.getOrDefault("").trim()
 
@@ -1037,6 +1163,7 @@ class VoiceListenerService : Service() {
     companion object {
         private const val TAG = "VoiceListenerService"
         private const val LOG_TAG = "AsistVoz"
+        private const val WAKE_LOG_TAG = "AsistVozWake"
         private const val CHANNEL_ID = "asistvoz_listening"
         private const val NOTIFICATION_ID = 4101
         private const val SAMPLE_RATE = AudioKeywordMatcher.SAMPLE_RATE
@@ -1044,7 +1171,8 @@ class VoiceListenerService : Service() {
         private const val MAX_RING_FRAMES = 200
         private const val MAX_MATCH_FRAMES = 190
         private const val COMMAND_WINDOW_MS = 5000L
-        private const val WAKE_REJECT_COOLDOWN_MS = 700L
+        private const val WAKE_REJECT_COOLDOWN_MS = 350L
+        private const val WAKE_DIAG_INTERVAL_MS = 250L
         private const val COOLDOWN_MS = 2000L
         private const val GLOBAL_COOLDOWN_MS = 1500L
         private const val VIBRATE_MS = 50L

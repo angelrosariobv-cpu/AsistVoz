@@ -199,6 +199,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _keywordTemplateCaptureState.asStateFlow()
     private var keywordTemplateCaptureJob: Job? = null
 
+    private val _wakeDtwThreshold =
+        MutableStateFlow(KeywordTemplateRepository.DEFAULT_WAKE_DTW_THRESHOLD)
+    val wakeDtwThreshold: StateFlow<Float> = _wakeDtwThreshold.asStateFlow()
+
+    private val _voiceKeyOnStage1 = MutableStateFlow(false)
+    val voiceKeyOnStage1: StateFlow<Boolean> = _voiceKeyOnStage1.asStateFlow()
+
     private val _floatingBubbleEnabled = MutableStateFlow(false)
     val floatingBubbleEnabled: StateFlow<Boolean> = _floatingBubbleEnabled.asStateFlow()
 
@@ -223,6 +230,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
         val keywordTemplateCount: Int,
+        val wakeDtwThreshold: Float,
+        val voiceKeyOnStage1: Boolean,
         val floatingBubbleEnabled: Boolean,
         val voiceKeyEnabled: Boolean,
         val voiceKeyThreshold: Float,
@@ -260,6 +269,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     freeMode = false,
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
                     keywordTemplateCount = KeywordTemplateRepository.loadTemplates(app).size,
+                    wakeDtwThreshold = KeywordTemplateRepository.wakeDtwThreshold(app),
+                    voiceKeyOnStage1 = KeywordTemplateRepository.isVoiceKeyOnStage1(app),
                     floatingBubbleEnabled = bubbleEnabled,
                     voiceKeyEnabled = VoiceKeyRepository.isEnabled(app),
                     voiceKeyThreshold = VoiceKeyRepository.threshold(app),
@@ -272,6 +283,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _ignoreMultimedia.value = loaded.ignoreMultimedia
             _keywordTemplateCount.value = loaded.keywordTemplateCount
             _hasKeywordTemplates.value = loaded.keywordTemplateCount > 0
+            _wakeDtwThreshold.value = loaded.wakeDtwThreshold
+            _voiceKeyOnStage1.value = loaded.voiceKeyOnStage1
             _floatingBubbleEnabled.value = loaded.floatingBubbleEnabled
             _voiceKeyEnabled.value = loaded.voiceKeyEnabled
             _voiceKeyThreshold.value = loaded.voiceKeyThreshold
@@ -509,6 +522,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         ) {
             _keywordTemplateCaptureState.value = KeywordTemplateCaptureState.Idle
         }
+    }
+
+    /** Sensibilidad DTW de «Jarvis» en vivo (0.25–0.75). */
+    fun setWakeDtwThreshold(value: Float) {
+        _wakeDtwThreshold.value = KeywordTemplateRepository.setWakeDtwThreshold(app, value)
+    }
+
+    /** Si true, la Llave de voz también filtra en Etapa 1 con umbral permisivo. */
+    fun setVoiceKeyOnStage1(enabled: Boolean) {
+        _voiceKeyOnStage1.value = KeywordTemplateRepository.setVoiceKeyOnStage1(app, enabled)
     }
 
     // ======================= Burbuja flotante =======================
