@@ -24,6 +24,14 @@ object ModelInstaller {
     private const val SPK_DIR_NAME = "vosk-model-spk-0.4"
     private const val SPK_TEMP_DIR_NAME = "vosk-model-spk-0.4.tmp"
 
+    // Nuevo modelo de embeddings de voz para sherpa-onnx (Llave de voz v1.0.33).
+    private const val SHERPA_ASSET_ROOT = "speaker"
+    private const val SHERPA_DIR_NAME = "speaker"
+    private const val SHERPA_TEMP_DIR_NAME = "speaker.tmp"
+    const val SHERPA_SPEAKER_MODEL_FILE =
+        "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+    private const val SHERPA_MIN_BYTES = 10L * 1024 * 1024
+
     private const val COPY_BUFFER = 64 * 1024
 
     fun modelDir(context: Context): File =
@@ -32,13 +40,25 @@ object ModelInstaller {
     fun speakerModelDir(context: Context): File =
         File(context.applicationContext.filesDir, SPK_DIR_NAME)
 
-    private fun isSpeechModelReady(context: Context): Boolean {
+    fun sherpaModelDir(context: Context): File =
+        File(context.applicationContext.filesDir, SHERPA_DIR_NAME)
+
+    fun sherpaModelFile(context: Context): File =
+        File(sherpaModelDir(context), SHERPA_SPEAKER_MODEL_FILE)
+
+    fun isSpeechModelReady(context: Context): Boolean {
         val dir = modelDir(context)
         return File(dir, "am/final.mdl").isFile &&
             File(dir, "conf/model.conf").isFile &&
             File(dir, "graph/HCLr.fst").isFile &&
             File(dir, "graph/Gr.fst").isFile &&
             File(dir, "ivector/final.ie").isFile
+    }
+
+    /** Modelo ONNX de embeddings de voz extraído a filesDir/speaker/. */
+    fun isSherpaSpeakerModelReady(context: Context): Boolean {
+        val file = sherpaModelFile(context)
+        return file.isFile && file.length() > SHERPA_MIN_BYTES
     }
 
     fun isSpeakerModelReady(context: Context): Boolean {
@@ -49,13 +69,15 @@ object ModelInstaller {
             File(dir, "mfcc.conf").isFile
     }
 
-    fun isModelReady(context: Context): Boolean =
-        isSpeechModelReady(context) && isSpeakerModelReady(context)
+    fun isModelReady(context: Context): Boolean = isSpeechModelReady(context)
 
-    /** Alias usado por la capa de presentación: extrae ambos modelos si faltan. */
+    /**
+     * Alias usado por la capa de presentación: extrae el modelo de voz y el
+     * modelo de embeddings de sherpa-onnx si faltan (siempre desde IO).
+     */
     fun extractIfNeeded(context: Context): File {
         ensureModelExtracted(context)
-        ensureSpeakerModelExtracted(context)
+        ensureSherpaSpeakerModelExtracted(context)
         return modelDir(context)
     }
 
@@ -74,7 +96,23 @@ object ModelInstaller {
     )
 
     /**
+     * Garantiza que el modelo ONNX de embeddings de voz de sherpa-onnx esté
+     * extraído en filesDir/speaker/.
+     */
+    @Synchronized
+    fun ensureSherpaSpeakerModelExtracted(context: Context): File = extractAssetDirectory(
+        context = context,
+        assetRoot = SHERPA_ASSET_ROOT,
+        targetName = SHERPA_DIR_NAME,
+        tempName = SHERPA_TEMP_DIR_NAME,
+        readyCheck = { ctx -> isSherpaSpeakerModelReady(ctx) },
+        description = "sherpa-onnx $SHERPA_SPEAKER_MODEL_FILE"
+    )
+
+    /**
      * Garantiza que el modelo de locutor vosk-model-spk-0.4 esté extraído.
+     * Se conserva solo por compatibilidad con código heredado; el flujo de
+     * escucha v1.0.33 ya no lo usa.
      */
     @Synchronized
     fun ensureSpeakerModelExtracted(context: Context): File = extractAssetDirectory(

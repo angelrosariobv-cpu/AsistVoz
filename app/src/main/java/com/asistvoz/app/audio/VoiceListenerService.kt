@@ -42,6 +42,8 @@ import com.asistvoz.app.data.buildAliasDescriptions
 import com.asistvoz.app.data.buildExpandedCommandMap
 import com.asistvoz.app.data.buildGrammarFromLookup
 import com.asistvoz.app.data.countSlangAliases
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
@@ -108,6 +110,10 @@ class VoiceListenerService : Service() {
     private var activeActivationWords: List<String> = emptyList()
     @Volatile
     private var loadedRevision: Long = -1L
+
+    // Últimos 2,5 s de PCM para la verificación Sherpa sobre «jarvis + comando».
+    @Volatile
+    private var activeAudioRingBuffer: AudioRingBuffer? = null
 
     private var noiseSuppressor: NoiseSuppressor? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -289,6 +295,9 @@ class VoiceListenerService : Service() {
                 beginPriorityPushToTalk()
             }
 
+            val ringBuffer = AudioRingBuffer(AudioRingBuffer.DEFAULT_CAPACITY)
+            activeAudioRingBuffer = ringBuffer
+
             while (sessionActive && !stopRequested.get()) {
                 if (priorityActive) {
                     runCommandWindow(record, model, priority = true)
@@ -301,7 +310,7 @@ class VoiceListenerService : Service() {
                     applySnapshot(snapshot)
                     Log.d(LOG_TAG, "Gramática continua actualizada: $activeContinuousGrammarJson")
                 }
-                when (runContinuousListening(record, model)) {
+                when (runContinuousListening(record, model, ringBuffer)) {
                     ContinuousResult.PTT -> {
                         beginPriorityPushToTalk()
                         runCommandWindow(record, model, priority = true)
@@ -320,6 +329,7 @@ class VoiceListenerService : Service() {
             runCatching { localRecord?.stop() }
             runCatching { localRecord?.release() }
             audioRecord = null
+            activeAudioRingBuffer = null
             releaseAudioEffects()
             restoreMusicVolume()
             VoiceStateStore.setPushToTalkActive(false)
@@ -337,8 +347,13 @@ class VoiceListenerService : Service() {
 
     // ------------------------------------------------------- Escucha continua
 
-    private fun runContinuousListening(record: AudioRecord, model: Model): ContinuousResult {
+    private fun runContinuousListening(
+        record: AudioRecord,
+        model: Model,
+        ringBuffer: AudioRingBuffer
+    ): ContinuousResult {
         val appContext = applicationContext
+        ringBuffer.clear()
         if (!activeActivationEnabled || activeActivationWords.isEmpty()) {
             VoiceStateStore.setActionFeedback(
                 "Palabra de activación desactivada: usa la burbuja verde o el Tile (5 s) para dictar tu comando."
@@ -397,6 +412,9 @@ class VoiceListenerService : Service() {
                     throw IllegalStateException("Error al leer el micrófono (código $read).")
                 }
                 if (read == 0) continue
+
+                // Alimenta el buffer circular en paralelo, sin retrasar Vosk.
+                ringBuffer.append(chunk, read)
 
                 if (recognizer.acceptWaveForm(chunk, read)) {
                     processResult(
@@ -581,11 +599,43 @@ class VoiceListenerService : Service() {
             return false
         }
 
+        // Portero de voz Sherpa-ONNX: solo tras comando válido y exacto.
+        // ACTION_PUSH_TO_TALK (priority = true) siempre salta esta verificación.
+        var sherpaVoiceDiagnostic: String? = null
+        if (!priority &&
+            SherpaVoiceKey.isEnabled(appContext) &&
+            SherpaVoiceKey.hasEmbeddings(appContext)
+        ) {
+            val pcm = activeAudioRingBuffer?.snapshotLast(AudioRingBuffer.TWO_SECONDS)
+                ?: ShortArray(0)
+            val verification = runBlocking(Dispatchers.Default) {
+                SherpaVoiceKey.verify(appContext, pcm)
+            }
+            if (verification.checked) {
+                val scorePercent =
+                    (verification.score.coerceIn(0f, 1f) * 100f).roundToInt()
+                val thresholdPercent =
+                    (verification.threshold.coerceIn(0f, 1f) * 100f).roundToInt()
+                VoiceStateStore.setVoiceSimilarity(scorePercent)
+                if (!verification.passed) {
+                    val diagnostic =
+                        "Ignorado por voz (Sherpa): $scorePercent% < $thresholdPercent% " +
+                            "| «$lookupText»"
+                    Log.d(WAKE_LOG_TAG, diagnostic)
+                    VoiceStateStore.setWakeDiagnostic(diagnostic)
+                    return false
+                }
+                val verifiedDiagnostic = "Voz verificada (Sherpa): $scorePercent%"
+                sherpaVoiceDiagnostic = verifiedDiagnostic
+                Log.d(WAKE_LOG_TAG, verifiedDiagnostic)
+            }
+        }
+
         lastExecutionTimeMs = now
         lastExecutionByAction[command.action] = now
         VoiceStateStore.setNoMatchMessage("")
 
-        val diagnostic = if (activationUsed != null) {
+        val diagnostic = sherpaVoiceDiagnostic ?: if (activationUsed != null) {
             "Aceptado | Activación '$activationUsed' → '$lookupText'"
         } else {
             "Aceptado (escucha rápida) | «$lookupText»"

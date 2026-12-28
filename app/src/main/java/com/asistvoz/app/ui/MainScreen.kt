@@ -167,6 +167,11 @@ fun MainScreen(viewModel: MainViewModel) {
     val voiceKeyThreshold by viewModel.voiceKeyThreshold.collectAsStateWithLifecycle()
     val hasVoiceKeyVector by viewModel.hasVoiceKeyVector.collectAsStateWithLifecycle()
     val voiceKeyCaptureState by viewModel.voiceKeyCaptureState.collectAsStateWithLifecycle()
+    val sherpaVoiceEnabled by viewModel.sherpaVoiceEnabled.collectAsStateWithLifecycle()
+    val sherpaVoiceThreshold by viewModel.sherpaVoiceThreshold.collectAsStateWithLifecycle()
+    val hasSherpaEmbeddings by viewModel.hasSherpaEmbeddings.collectAsStateWithLifecycle()
+    val sherpaVoiceCaptureState by viewModel.sherpaVoiceCaptureState
+        .collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
@@ -181,6 +186,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var showGrammarDialog by remember { mutableStateOf(false) }
     var showVoiceKeyDialog by remember { mutableStateOf(false) }
     var showKeywordTemplateDialog by remember { mutableStateOf(false) }
+    var showSherpaVoiceDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -601,6 +607,22 @@ fun MainScreen(viewModel: MainViewModel) {
                 }
 
                 item {
+                    SherpaVoiceKeyCard(
+                        enabled = sherpaVoiceEnabled,
+                        threshold = sherpaVoiceThreshold,
+                        hasEmbeddings = hasSherpaEmbeddings,
+                        captureState = sherpaVoiceCaptureState,
+                        onToggle = { viewModel.setSherpaVoiceEnabled(it) },
+                        onThresholdChange = { viewModel.setSherpaVoiceThreshold(it) },
+                        onCapture = {
+                            showSherpaVoiceDialog = true
+                            viewModel.captureSherpaVoice()
+                        },
+                        onClear = { viewModel.clearSherpaVoiceKey() }
+                    )
+                }
+
+                item {
                     FloatingBubbleCard(
                         enabled = floatingBubbleEnabled,
                         onToggle = { enabled ->
@@ -871,6 +893,21 @@ fun MainScreen(viewModel: MainViewModel) {
             onClose = {
                 viewModel.resetKeywordTemplateCaptureState()
                 showKeywordTemplateDialog = false
+            }
+        )
+    }
+
+    if (showSherpaVoiceDialog) {
+        SherpaVoiceCalibrationDialog(
+            state = sherpaVoiceCaptureState,
+            onRetry = { viewModel.captureSherpaVoice() },
+            onCancel = {
+                viewModel.cancelSherpaVoiceCapture()
+                showSherpaVoiceDialog = false
+            },
+            onClose = {
+                viewModel.resetSherpaVoiceCaptureState()
+                showSherpaVoiceDialog = false
             }
         )
     }
@@ -1546,6 +1583,288 @@ private fun WakeWordCard(
                 fontWeight = FontWeight.Medium,
                 color = colors.primary.copy(alpha = 0.9f)
             )
+        }
+    }
+}
+
+@Composable
+private fun SherpaVoiceKeyCard(
+    enabled: Boolean,
+    threshold: Float,
+    hasEmbeddings: Boolean,
+    captureState: SherpaVoiceCaptureState,
+    onToggle: (Boolean) -> Unit,
+    onThresholdChange: (Float) -> Unit,
+    onCapture: () -> Unit,
+    onClear: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(20.dp)
+    var thresholdDraft by remember { mutableStateOf(threshold) }
+    LaunchedEffect(threshold) {
+        if (thresholdDraft != threshold) thresholdDraft = threshold
+    }
+    val isRecording = captureState is SherpaVoiceCaptureState.Recording ||
+        captureState is SherpaVoiceCaptureState.Preparing
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = shape,
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (enabled && hasEmbeddings) colors.primary.copy(alpha = 0.65f)
+            else colors.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+        ) {
+            Text(
+                text = "Llave de voz (Sherpa-ONNX)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Portero biométrico offline sobre la frase completa «jarvis + comando». " +
+                    "Se evalúa después de que Vosk reconoce un comando exacto y antes de ejecutarlo; " +
+                    "la burbuja flotante y el Tile siempre lo saltan.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Activar portero de voz (Sherpa-ONNX)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = if (hasEmbeddings) {
+                            "Huella lista: 3 tomas normalizadas guardadas."
+                        } else {
+                            "Sin huella: graba tu voz para poder activarlo."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasEmbeddings) colors.primary else colors.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    enabled = !isRecording
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onCapture,
+                enabled = !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text("Grabar mi voz (3 tomas de 2.5 s)")
+            }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onClear,
+                enabled = hasEmbeddings && !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error)
+            ) {
+                Text("Borrar huella")
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Umbral de similitud: " +
+                    "${(thresholdDraft.coerceIn(0.30f, 0.80f) * 100f).roundToInt()}%",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+            Slider(
+                value = thresholdDraft.coerceIn(0.30f, 0.80f),
+                onValueChange = { thresholdDraft = it.coerceIn(0.30f, 0.80f) },
+                onValueChangeFinished = { onThresholdChange(thresholdDraft) },
+                valueRange = 0.30f..0.80f
+            )
+            Text(
+                text = "Por defecto 55% (rango 30% a 80%). Baja el umbral si te rechaza tu propia voz; " +
+                    "súbelo si acepta voces ajenas.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SherpaVoiceCalibrationDialog(
+    state: SherpaVoiceCaptureState,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val neonGreen = Color(0xFF00FF1A)
+    val busy = state is SherpaVoiceCaptureState.Preparing ||
+        state is SherpaVoiceCaptureState.Recording
+
+    Dialog(
+        onDismissRequest = { if (!busy) onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        text = "Grabar mi voz (Sherpa-ONNX)",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Se grabarán 3 tomas de 2.5 s y se guardarán 3 huellas " +
+                            "normalizadas en el dispositivo.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    when (state) {
+                        SherpaVoiceCaptureState.Preparing -> {
+                            Text(
+                                text = "Preparando micrófono y pausando la escucha…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+
+                        is SherpaVoiceCaptureState.Recording -> {
+                            Text(
+                                text = "Toma ${state.takeIndex} de ${state.totalTakes} · " +
+                                    "${state.secondsLeft} s restantes",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Di ahora: «${state.phrase}»",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = neonGreen
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            val total = state.totalTakes.coerceAtLeast(1)
+                            val ratio = ((state.takeIndex - 1).coerceAtLeast(0) +
+                                if (state.secondsLeft == 0) 1 else 0).toFloat() / total.toFloat()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(ratio.coerceIn(0.0f, 1f))
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.primary)
+                                )
+                            }
+                        }
+
+                        is SherpaVoiceCaptureState.Success -> {
+                            Text(
+                                text = "¡Huella guardada! ${state.count} tomas normalizadas. " +
+                                    "El portero Sherpa-ONNX quedó activado.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary
+                            )
+                        }
+
+                        is SherpaVoiceCaptureState.Error -> {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.error
+                            )
+                        }
+
+                        SherpaVoiceCaptureState.Idle -> {
+                            Text(
+                                text = "Listo para grabar tu voz.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when {
+                            busy -> {
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cancelar")
+                                }
+                            }
+
+                            state is SherpaVoiceCaptureState.Error -> {
+                                TextButton(onClick = onClose) {
+                                    Text("Cerrar")
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Button(
+                                    onClick = onRetry,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Reintentar grabación")
+                                }
+                            }
+
+                            else -> {
+                                Button(
+                                    onClick = onClose,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cerrar")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

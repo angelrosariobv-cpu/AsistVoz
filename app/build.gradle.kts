@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.32").get()
-val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000032").get().toInt()
+val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.33").get()
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000033").get().toInt()
 
 // Firma fija de uso personal. El almacén se restaura desde GitHub Secrets en CI
 // y también puede colocarse en keystore/asistvoz.keystore para compilar en local.
@@ -22,6 +22,11 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersionName
+
+        ndk {
+            // sherpa-onnx y Vosk se empaquetan para arm64-v8a.
+            abiFilters.add("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -68,6 +73,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            pickFirsts.add("**/libc++_shared.so")
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -98,4 +106,7 @@ dependencies {
 
     // Reconocimiento de voz offline (última versión disponible en Maven Central).
     implementation("com.alphacephei:vosk-android:0.3.75")
+
+    // Llave de voz offline: embeddings de locutor con sherpa-onnx (JitPack).
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.4")
 }

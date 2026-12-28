@@ -41,23 +41,22 @@ jobs:
           test -s app/src/main/assets/model-es/graph/Gr.fst
           du -sh app/src/main/assets/model-es
 
-      - name: Download Vosk speaker model (Llave de voz)
+      - name: Download sherpa-onnx speaker embedding model (Llave de voz)
         run: |
           set -euo pipefail
-          if [[ ! -s app/src/main/assets/vosk-model-spk-0.4/final.ext.raw ]]; then
+          MODEL_DIR="app/src/main/assets/speaker"
+          MODEL_FILE="$MODEL_DIR/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx"
+          mkdir -p "$MODEL_DIR"
+          if [[ ! -s "$MODEL_FILE" ]]; then
             curl -fL --retry 3 --retry-delay 2 \
-              -o /tmp/vosk-model-spk-0.4.zip \
-              https://alphacephei.com/vosk/models/vosk-model-spk-0.4.zip
-            rm -rf /tmp/vosk-spk app/src/main/assets/vosk-model-spk-0.4
-            mkdir -p /tmp/vosk-spk app/src/main/assets/vosk-model-spk-0.4
-            unzip -q /tmp/vosk-model-spk-0.4.zip -d /tmp/vosk-spk
-            cp -a /tmp/vosk-spk/vosk-model-spk-0.4/. app/src/main/assets/vosk-model-spk-0.4/
+              -o "$MODEL_FILE" \
+              https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
           fi
-          test -s app/src/main/assets/vosk-model-spk-0.4/final.ext.raw
-          test -s app/src/main/assets/vosk-model-spk-0.4/mean.vec
-          test -s app/src/main/assets/vosk-model-spk-0.4/transform.mat
-          test -s app/src/main/assets/vosk-model-spk-0.4/mfcc.conf
-          du -sh app/src/main/assets/vosk-model-spk-0.4
+          test -s "$MODEL_FILE"
+          SIZE="$(stat -c%s "$MODEL_FILE")"
+          echo "Modelo sherpa: $SIZE bytes"
+          test "$SIZE" -gt 10000000
+          du -sh "$MODEL_DIR"
 
       - name: Determine version
         id: version
@@ -115,7 +114,8 @@ jobs:
           APKSIGNER="$(find "${ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK"
           unzip -l "$APK" | grep -q 'assets/model-es/am/final.mdl'
-          unzip -l "$APK" | grep -q 'assets/vosk-model-spk-0.4/final.ext.raw'
+          unzip -l "$APK" | grep -q 'assets/speaker/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
+          unzip -l "$APK" | grep -q 'lib/arm64-v8a/libsherpa-onnx-jni.so'
           cp "$APK" AsistVoz.apk
           ls -lh AsistVoz.apk
 

@@ -19,6 +19,8 @@ import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.KeywordTemplateCalibrator
 import com.asistvoz.app.audio.ModelInstaller
+import com.asistvoz.app.audio.SherpaVoiceKey
+import com.asistvoz.app.audio.SherpaVoiceKeyCalibrator
 import com.asistvoz.app.audio.VoiceKeyCalibrator
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
@@ -118,6 +120,22 @@ sealed interface KeywordTemplateCaptureState {
 
     data class Success(val count: Int) : KeywordTemplateCaptureState
     data class Error(val message: String) : KeywordTemplateCaptureState
+}
+
+/** Estado de la grabación rápida de la Llave de voz Sherpa-ONNX. */
+sealed interface SherpaVoiceCaptureState {
+    data object Idle : SherpaVoiceCaptureState
+    data object Preparing : SherpaVoiceCaptureState
+    data class Recording(
+        val takeIndex: Int,
+        val totalTakes: Int,
+        val secondsLeft: Int,
+        val phrase: String,
+        val captured: Int
+    ) : SherpaVoiceCaptureState
+
+    data class Success(val count: Int) : SherpaVoiceCaptureState
+    data class Error(val message: String) : SherpaVoiceCaptureState
 }
 
 /** Resumen del respaldo leído a la espera de elegir Combinar o Reemplazar. */
@@ -233,6 +251,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val voiceKeyCaptureState: StateFlow<VoiceKeyCaptureState> = _voiceKeyCaptureState.asStateFlow()
     private var voiceKeyCaptureJob: Job? = null
 
+    // ---------- Llave de voz Sherpa-ONNX ----------
+    private val _sherpaVoiceEnabled = MutableStateFlow(false)
+    val sherpaVoiceEnabled: StateFlow<Boolean> = _sherpaVoiceEnabled.asStateFlow()
+
+    private val _sherpaVoiceThreshold = MutableStateFlow(SherpaVoiceKey.DEFAULT_THRESHOLD)
+    val sherpaVoiceThreshold: StateFlow<Float> = _sherpaVoiceThreshold.asStateFlow()
+
+    private val _hasSherpaEmbeddings = MutableStateFlow(false)
+    val hasSherpaEmbeddings: StateFlow<Boolean> = _hasSherpaEmbeddings.asStateFlow()
+
+    private val _sherpaVoiceCaptureState =
+        MutableStateFlow<SherpaVoiceCaptureState>(SherpaVoiceCaptureState.Idle)
+    val sherpaVoiceCaptureState: StateFlow<SherpaVoiceCaptureState> =
+        _sherpaVoiceCaptureState.asStateFlow()
+    private var sherpaVoiceCaptureJob: Job? = null
+
     private data class BootstrapState(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
@@ -246,7 +280,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val floatingBubbleEnabled: Boolean,
         val voiceKeyEnabled: Boolean,
         val voiceKeyThreshold: Float,
-        val hasVoiceKeyVector: Boolean
+        val hasVoiceKeyVector: Boolean,
+        val sherpaVoiceEnabled: Boolean,
+        val sherpaVoiceThreshold: Float,
+        val hasSherpaEmbeddings: Boolean
     )
 
     private data class ImportApplyResult(
@@ -288,7 +325,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     floatingBubbleEnabled = bubbleEnabled,
                     voiceKeyEnabled = VoiceKeyRepository.isEnabled(app),
                     voiceKeyThreshold = VoiceKeyRepository.threshold(app),
-                    hasVoiceKeyVector = VoiceKeyRepository.hasVector(app)
+                    hasVoiceKeyVector = VoiceKeyRepository.hasVector(app),
+                    sherpaVoiceEnabled = SherpaVoiceKey.isEnabled(app),
+                    sherpaVoiceThreshold = SherpaVoiceKey.threshold(app),
+                    hasSherpaEmbeddings = SherpaVoiceKey.hasEmbeddings(app)
                 )
             }
             _commands.value = loaded.commands
@@ -305,6 +345,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _voiceKeyEnabled.value = loaded.voiceKeyEnabled
             _voiceKeyThreshold.value = loaded.voiceKeyThreshold
             _hasVoiceKeyVector.value = loaded.hasVoiceKeyVector
+            _sherpaVoiceEnabled.value = loaded.sherpaVoiceEnabled
+            _sherpaVoiceThreshold.value = loaded.sherpaVoiceThreshold
+            _hasSherpaEmbeddings.value = loaded.hasSherpaEmbeddings
             if (loaded.floatingBubbleEnabled) {
                 FloatingButtonService.start(app)
             }
@@ -581,6 +624,141 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Si true, la Llave de voz también filtra en Etapa 1 con umbral permisivo. */
     fun setVoiceKeyOnStage1(enabled: Boolean) {
         _voiceKeyOnStage1.value = KeywordTemplateRepository.setVoiceKeyOnStage1(app, enabled)
+    }
+
+    // ======================= Llave de voz (Sherpa-ONNX) =======================
+
+    fun setSherpaVoiceEnabled(enabled: Boolean) {
+        if (enabled && !_hasSherpaEmbeddings.value) {
+            _sherpaVoiceEnabled.value = false
+            showMessage(
+                "Primero graba tu voz (3 tomas de 2.5 s) para activar el portero Sherpa-ONNX."
+            )
+            return
+        }
+        _sherpaVoiceEnabled.value = SherpaVoiceKey.setEnabled(app, enabled)
+        showMessage(
+            if (enabled) {
+                "Portero de voz Sherpa-ONNX activado: verificará «jarvis + comando»."
+            } else {
+                "Portero de voz Sherpa-ONNX desactivado."
+            }
+        )
+    }
+
+    fun setSherpaVoiceThreshold(value: Float) {
+        _sherpaVoiceThreshold.value = SherpaVoiceKey.setThreshold(app, value)
+    }
+
+    fun clearSherpaVoiceKey() {
+        SherpaVoiceKey.clear(app)
+        _hasSherpaEmbeddings.value = false
+        _sherpaVoiceEnabled.value = false
+        showToast("Huella de voz Sherpa-ONNX borrada.")
+    }
+
+    fun captureSherpaVoice() {
+        if (sherpaVoiceCaptureJob?.isActive == true) return
+        sherpaVoiceCaptureJob = viewModelScope.launch {
+            _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Preparing
+            var pausedService = false
+            val wasListening = VoiceStateStore.state.value.isActive ||
+                VoiceListenerService.isSessionRunning()
+            try {
+                if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) !=
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    val message =
+                        "Se necesita el permiso de micrófono para grabar tu voz."
+                    _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+                if (!_modelState.value.isReady) {
+                    val message =
+                        "El modelo de voz aún no está listo. Espera a que termine la carga."
+                    _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+
+                if (wasListening) {
+                    pausedService = true
+                    stopListening()
+                    val deadline = SystemClock.elapsedRealtime() + 5000L
+                    while (VoiceListenerService.isSessionRunning() &&
+                        SystemClock.elapsedRealtime() < deadline
+                    ) {
+                        delay(50)
+                    }
+                    if (VoiceListenerService.isSessionRunning()) {
+                        val message = "No se pudo pausar la escucha. Inténtalo de nuevo."
+                        _sherpaVoiceCaptureState.value =
+                            SherpaVoiceCaptureState.Error(message)
+                        showToast(message)
+                        return@launch
+                    }
+                    delay(150)
+                }
+
+                _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Recording(
+                    takeIndex = 1,
+                    totalTakes = SherpaVoiceKeyCalibrator.DEFAULT_TAKES,
+                    secondsLeft = 3,
+                    phrase = SherpaVoiceKeyCalibrator.PHRASES.first(),
+                    captured = 0
+                )
+                val embeddings = SherpaVoiceKeyCalibrator.capture(app) { progress ->
+                    _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Recording(
+                        takeIndex = progress.takeIndex,
+                        totalTakes = progress.totalTakes,
+                        secondsLeft = progress.secondsLeft,
+                        phrase = progress.phrase,
+                        captured = progress.captured
+                    )
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    SherpaVoiceKey.saveEmbeddings(app, embeddings)
+                }
+                if (!saved) {
+                    throw IllegalStateException("No se pudo guardar la huella de voz.")
+                }
+                SherpaVoiceKey.setEnabled(app, true)
+                _hasSherpaEmbeddings.value = true
+                _sherpaVoiceEnabled.value = true
+                _sherpaVoiceCaptureState.value =
+                    SherpaVoiceCaptureState.Success(embeddings.size)
+                showToast(
+                    "Huella de voz guardada: ${embeddings.size} tomas normalizadas."
+                )
+            } catch (e: CancellationException) {
+                _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Idle
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo grabar tu voz."
+                _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Error(message)
+                showToast(message)
+            } finally {
+                if (pausedService) {
+                    startListening()
+                }
+            }
+        }
+    }
+
+    fun cancelSherpaVoiceCapture() {
+        sherpaVoiceCaptureJob?.cancel()
+        sherpaVoiceCaptureJob = null
+        _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Idle
+    }
+
+    fun resetSherpaVoiceCaptureState() {
+        if (_sherpaVoiceCaptureState.value !is SherpaVoiceCaptureState.Recording &&
+            _sherpaVoiceCaptureState.value !is SherpaVoiceCaptureState.Preparing
+        ) {
+            _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Idle
+        }
     }
 
     // ======================= Burbuja flotante =======================
