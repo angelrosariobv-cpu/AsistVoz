@@ -1600,20 +1600,27 @@ private fun WakeWordCard(
             Spacer(Modifier.height(12.dp))
             Text(
                 text = "Sensibilidad «Jarvis» (DTW): " +
-                    "${(dtwDraft.coerceIn(0.25f, 0.75f) * 100f).roundToInt()}%",
+                    "${(dtwDraft.coerceIn(0.30f, 0.75f) * 100f).roundToInt()}%",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant
             )
             Slider(
-                value = dtwDraft.coerceIn(0.25f, 0.75f),
-                onValueChange = { dtwDraft = it.coerceIn(0.25f, 0.75f) },
+                value = dtwDraft.coerceIn(0.30f, 0.75f),
+                onValueChange = { dtwDraft = it.coerceIn(0.30f, 0.75f) },
                 onValueChangeFinished = { onDtwThresholdChange(dtwDraft) },
-                valueRange = 0.25f..0.75f
+                valueRange = 0.30f..0.75f
             )
             Text(
-                text = "Más bajo = más permisivo; más alto = más estricto. Por defecto 42% (rango 25% a 75%). Se aplica en vivo sin regrabar las tomas.",
+                text = "Más bajo = más permisivo; más alto = más estricto. Por defecto 50% (rango 30% a 75%). Se aplica en vivo sin regrabar las tomas.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Si se abre solo sin decir Jarvis, sube el DTW (ej. 50–55%) o activa la Llave de voz en Etapa 1.",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = colors.primary.copy(alpha = 0.9f)
             )
 
             Spacer(Modifier.height(10.dp))

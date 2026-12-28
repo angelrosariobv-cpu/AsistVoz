@@ -44,7 +44,7 @@ object AudioKeywordMatcher {
     private const val MIN_ACTIVE_FRAMES = 12
     private const val MAX_TEMPLATE_FRAMES = 170
     private const val MAX_MATCH_FRAMES = 190
-    const val DEFAULT_MATCH_THRESHOLD = 0.42f
+    const val DEFAULT_MATCH_THRESHOLD = 0.50f
     const val TRIM_ENERGY_RATIO = 0.015f
     private const val MIN_DURATION_RATIO = 0.35f
     private const val MAX_DURATION_RATIO = 2.6f

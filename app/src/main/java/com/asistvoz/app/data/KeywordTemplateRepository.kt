@@ -24,14 +24,14 @@ object KeywordTemplateRepository {
     private const val KEY_WAKE_DTW_THRESHOLD = "wake_dtw_threshold"
     private const val KEY_VOICE_KEY_ON_STAGE1 = "voice_key_on_stage1"
 
-    const val DEFAULT_WAKE_DTW_THRESHOLD = AudioKeywordMatcher.DEFAULT_MATCH_THRESHOLD
-    const val MIN_WAKE_DTW_THRESHOLD = 0.25f
+    const val DEFAULT_WAKE_DTW_THRESHOLD = 0.50f
+    const val MIN_WAKE_DTW_THRESHOLD = 0.30f
     const val MAX_WAKE_DTW_THRESHOLD = 0.75f
 
     private fun prefs(context: Context) = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    /** Umbral DTW en vivo para la Etapa 1 (0.25–0.75, por defecto 0.42). */
+    /** Umbral DTW en vivo para la Etapa 1 (0.30–0.75, por defecto 0.50). */
     fun wakeDtwThreshold(context: Context): Float = prefs(context)
         .getFloat(KEY_WAKE_DTW_THRESHOLD, DEFAULT_WAKE_DTW_THRESHOLD)
         .coerceIn(MIN_WAKE_DTW_THRESHOLD, MAX_WAKE_DTW_THRESHOLD)

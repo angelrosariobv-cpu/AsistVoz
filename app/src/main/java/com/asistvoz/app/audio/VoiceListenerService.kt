@@ -777,10 +777,10 @@ class VoiceListenerService : Service() {
         } else {
             activeLookup[normalized]
         }
-        // Filtro anti-basura inicial: si un resto/ruido al inicio («avisa
-        // apaga») impide la coincidencia exacta, probar recortando solo la
-        // primera palabra cuando la frase tiene 2 o más palabras.
-        if (command == null && words.size >= 2) {
+        // Filtro anti-basura inicial: solo se recorta la primera palabra si
+        // es el ruido residual conocido («avisa») o una interjección suelta,
+        // nunca en cualquier frase de 2 o más palabras.
+        if (command == null && words.size >= 2 && words.first() in LEADING_NOISE_WORDS) {
             val trimmedText = words.drop(1).joinToString(" ")
             if (trimmedText.isNotEmpty() && words.size - 1 <= activeMaxCommandWords) {
                 val trimmedCommand = activeLookup[trimmedText]
@@ -1228,13 +1228,17 @@ class VoiceListenerService : Service() {
         private const val MAX_RING_FRAMES = 200
         private const val MAX_MATCH_FRAMES = 190
         private const val COMMAND_WINDOW_MS = 5000L
-        private const val WAKE_TO_COMMAND_FLUSH_MS = 450L
+        private const val WAKE_TO_COMMAND_FLUSH_MS = 200L
         private const val WAKE_REJECT_COOLDOWN_MS = 350L
         private const val WAKE_DIAG_INTERVAL_MS = 250L
-        private const val COOLDOWN_MS = 2000L
-        private const val GLOBAL_COOLDOWN_MS = 1500L
+        private const val COOLDOWN_MS = 800L
+        private const val GLOBAL_COOLDOWN_MS = 600L
         private const val VIBRATE_MS = 50L
         private const val PARTIAL_UI_INTERVAL_MS = 250L
+        private val LEADING_NOISE_WORDS = setOf(
+            "avisa", "eh", "ah", "oh", "um", "mmm", "em", "amm",
+            "jarvis", "yarvis", "yarbis"
+        )
         private val MUSIC_CONTROL_ACTIONS = setOf(
             ActionType.MUSICA_PLAY_PAUSA,
             ActionType.MUSICA_SIGUIENTE,
