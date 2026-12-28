@@ -770,10 +770,26 @@ class VoiceListenerService : Service() {
         VoiceStateStore.setVoiceSimilarity(similarityPercent)
 
         val words = normalized.split(' ').filter { it.isNotEmpty() }
-        val command = if (words.size > activeMaxCommandWords) {
+        var lookupText = normalized
+        var droppedLeadingWord: String? = null
+        var command = if (words.size > activeMaxCommandWords) {
             null
         } else {
             activeLookup[normalized]
+        }
+        // Filtro anti-basura inicial: si un resto/ruido al inicio («avisa
+        // apaga») impide la coincidencia exacta, probar recortando solo la
+        // primera palabra cuando la frase tiene 2 o más palabras.
+        if (command == null && words.size >= 2) {
+            val trimmedText = words.drop(1).joinToString(" ")
+            if (trimmedText.isNotEmpty() && words.size - 1 <= activeMaxCommandWords) {
+                val trimmedCommand = activeLookup[trimmedText]
+                if (trimmedCommand != null) {
+                    command = trimmedCommand
+                    droppedLeadingWord = words.first()
+                    lookupText = trimmedText
+                }
+            }
         }
         if (command == null) {
             if (shortClipWithoutSpk) {
@@ -812,15 +828,20 @@ class VoiceListenerService : Service() {
         lastExecutionByAction[command.action] = now
         VoiceStateStore.setNoMatchMessage("")
 
-        if (shortClipWithoutSpk) {
+        if (droppedLeadingWord != null) {
+            val diagnostic =
+                "Etapa 2 | Limpiado '$droppedLeadingWord' → ejecutó '$lookupText'"
+            Log.i(WAKE_LOG_TAG, diagnostic)
+            VoiceStateStore.setWakeDiagnostic(diagnostic)
+        } else if (shortClipWithoutSpk) {
             val diagnostic = "Etapa 2 | Aceptado (clip corto sin spk) | «$rawText»"
             Log.i(WAKE_LOG_TAG, diagnostic)
             VoiceStateStore.setWakeDiagnostic(diagnostic)
         }
 
-        val aliasDescription = activeAliasDescriptions[normalized].orEmpty()
+        val aliasDescription = activeAliasDescriptions[lookupText].orEmpty()
         if (aliasDescription.isNotBlank()) {
-            Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$normalized»)")
+            Log.d(LOG_TAG, "Alias aplicado: $aliasDescription (reconocido=«$lookupText»)")
         }
         VoiceStateStore.setAliasMatch(aliasDescription)
         val feedback = commandExecutor?.execute(command) ?: "El servicio se está deteniendo."
@@ -1207,7 +1228,7 @@ class VoiceListenerService : Service() {
         private const val MAX_RING_FRAMES = 200
         private const val MAX_MATCH_FRAMES = 190
         private const val COMMAND_WINDOW_MS = 5000L
-        private const val WAKE_TO_COMMAND_FLUSH_MS = 350L
+        private const val WAKE_TO_COMMAND_FLUSH_MS = 450L
         private const val WAKE_REJECT_COOLDOWN_MS = 350L
         private const val WAKE_DIAG_INTERVAL_MS = 250L
         private const val COOLDOWN_MS = 2000L
