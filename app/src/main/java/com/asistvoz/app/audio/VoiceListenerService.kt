@@ -707,29 +707,32 @@ class VoiceListenerService : Service() {
             emptyList()
         }
         var similarityPercent: Int? = null
+        var shortClipWithoutSpk = false
         if (voiceKeyActive && storedVectors.isNotEmpty()) {
             val speakerVector = parseSpeakerVector(json)
             if (speakerVector == null || speakerVector.isEmpty()) {
-                val diagnostic = "Etapa 2 | Sin vector de voz (clip corto) | «$rawText»"
-                Log.d(WAKE_LOG_TAG, diagnostic)
-                VoiceStateStore.setWakeDiagnostic(diagnostic)
-                return false
+                // Vosk/vosk-model-spk-0.4 no devuelve vector spk en clips de
+                // una sola palabra corta («enciende», «pausa», «captura»).
+                // No se descarta: más abajo solo se acepta si el texto
+                // coincide exactamente con un comando válido de activeLookup.
+                shortClipWithoutSpk = true
+            } else {
+                val similarity = SpeakerKeyMath.maxCosineSimilarity(speakerVector, storedVectors)
+                val threshold = VoiceKeyRepository.threshold(appContext)
+                if (similarity < threshold) {
+                    val diagnostic =
+                        "Etapa 2 | Rechazado por voz: ${percent(similarity)}% < " +
+                            "${percent(threshold)}% | «$rawText»"
+                    Log.d(WAKE_LOG_TAG, diagnostic)
+                    VoiceStateStore.setWakeDiagnostic(diagnostic)
+                    return false
+                }
+                similarityPercent = percent(similarity)
+                Log.d(
+                    LOG_TAG,
+                    "Etapa 2: voz verificada (maxSim=$similarity, umbral=$threshold, $similarityPercent%)"
+                )
             }
-            val similarity = SpeakerKeyMath.maxCosineSimilarity(speakerVector, storedVectors)
-            val threshold = VoiceKeyRepository.threshold(appContext)
-            if (similarity < threshold) {
-                val diagnostic =
-                    "Etapa 2 | Rechazado por voz: ${percent(similarity)}% < " +
-                        "${percent(threshold)}% | «$rawText»"
-                Log.d(WAKE_LOG_TAG, diagnostic)
-                VoiceStateStore.setWakeDiagnostic(diagnostic)
-                return false
-            }
-            similarityPercent = percent(similarity)
-            Log.d(
-                LOG_TAG,
-                "Etapa 2: voz verificada (maxSim=$similarity, umbral=$threshold, $similarityPercent%)"
-            )
         }
 
         if (rawText.isEmpty()) return false
@@ -751,6 +754,11 @@ class VoiceListenerService : Service() {
             activeLookup[normalized]
         }
         if (command == null) {
+            if (shortClipWithoutSpk) {
+                val diagnostic = "Etapa 2 | Sin vector de voz (clip corto) | «$rawText»"
+                Log.d(WAKE_LOG_TAG, diagnostic)
+                VoiceStateStore.setWakeDiagnostic(diagnostic)
+            }
             Log.d(LOG_TAG, "Etapa 2: texto sin comando exacto: «$normalized»")
             return false
         }
@@ -781,6 +789,12 @@ class VoiceListenerService : Service() {
         lastExecutionTimeMs = now
         lastExecutionByAction[command.action] = now
         VoiceStateStore.setNoMatchMessage("")
+
+        if (shortClipWithoutSpk) {
+            val diagnostic = "Etapa 2 | Aceptado (clip corto sin spk) | «$rawText»"
+            Log.i(WAKE_LOG_TAG, diagnostic)
+            VoiceStateStore.setWakeDiagnostic(diagnostic)
+        }
 
         val aliasDescription = activeAliasDescriptions[normalized].orEmpty()
         if (aliasDescription.isNotBlank()) {
