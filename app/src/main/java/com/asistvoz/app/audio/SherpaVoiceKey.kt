@@ -13,6 +13,8 @@ data class SherpaVoiceVerification(
     val checked: Boolean,
     val passed: Boolean,
     val score: Float,
+    val peakScore: Float,
+    val avgScore: Float,
     val threshold: Float
 )
 
@@ -32,6 +34,7 @@ object SherpaVoiceKey {
     private const val KEY_ENABLED = "enabled"
     private const val KEY_THRESHOLD = "threshold"
     private const val KEY_EMBEDDINGS = "embeddings_v1"
+    private const val KEY_CENTROID = "centroid_v1"
 
     const val DEFAULT_THRESHOLD = 0.55f
     const val MIN_THRESHOLD = 0.30f
@@ -94,19 +97,48 @@ object SherpaVoiceKey {
     fun saveEmbeddings(context: Context, embeddings: List<FloatArray>): Boolean {
         val normalized = embeddings.mapNotNull { normalize(it) }.filter { it.isNotEmpty() }
         if (normalized.isEmpty()) return false
+        val centroid = averageAndNormalize(normalized) ?: return false
         val array = JSONArray()
         for (vector in normalized) {
-            val vec = JSONArray()
-            for (value in vector) vec.put(value.toDouble())
-            array.put(vec)
+            array.put(encodeVector(vector))
         }
-        prefs(context).edit().putString(KEY_EMBEDDINGS, array.toString()).apply()
+        prefs(context).edit()
+            .putString(KEY_EMBEDDINGS, array.toString())
+            .putString(KEY_CENTROID, encodeVector(centroid).toString())
+            .apply()
         return true
+    }
+
+    /**
+     * Centroide normalizado (promedio de todas las tomas guardadas). Si falta
+     * por provenir de una versión anterior, se calcula desde embeddings_v1 y
+     * se persiste sin borrar las tomas.
+     */
+    fun loadCentroid(context: Context): FloatArray? {
+        val raw = prefs(context).getString(KEY_CENTROID, null)
+        if (!raw.isNullOrBlank()) {
+            val array = runCatching { JSONArray(raw) }.getOrNull()
+            if (array != null) {
+                val values = decodeVector(array)
+                if (values != null) {
+                    val normalized = normalize(values)
+                    if (normalized != null) return normalized
+                }
+            }
+        }
+        val embeddings = loadEmbeddings(context)
+        if (embeddings.isEmpty()) return null
+        val computed = averageAndNormalize(embeddings) ?: return null
+        prefs(context).edit()
+            .putString(KEY_CENTROID, encodeVector(computed).toString())
+            .apply()
+        return computed
     }
 
     fun clear(context: Context) {
         prefs(context).edit()
             .remove(KEY_EMBEDDINGS)
+            .remove(KEY_CENTROID)
             .putBoolean(KEY_ENABLED, false)
             .apply()
     }
@@ -147,6 +179,8 @@ object SherpaVoiceKey {
                 checked = false,
                 passed = true,
                 score = 0f,
+                peakScore = 0f,
+                avgScore = 0f,
                 threshold = threshold(appContext)
             )
         }
@@ -156,6 +190,8 @@ object SherpaVoiceKey {
                 checked = false,
                 passed = true,
                 score = 0f,
+                peakScore = 0f,
+                avgScore = 0f,
                 threshold = threshold(appContext)
             )
         }
@@ -166,14 +202,26 @@ object SherpaVoiceKey {
                 checked = true,
                 passed = false,
                 score = 0f,
+                peakScore = 0f,
+                avgScore = 0f,
                 threshold = thresholdValue
             )
         }
-        val score = maxCosineSimilarity(embedding, references)
+        val peakScore = maxCosineSimilarity(embedding, references)
+        val centroid = loadCentroid(appContext) ?: averageAndNormalize(references)
+        val avgScore = if (centroid != null) {
+            cosineSimilarity(embedding, centroid)
+        } else {
+            peakScore
+        }
+        // Puntuación combinada más estable: nunca empeora el pico individual.
+        val finalScore = maxOf(peakScore, peakScore * 0.7f + avgScore * 0.3f)
         return SherpaVoiceVerification(
             checked = true,
-            passed = score >= thresholdValue,
-            score = score,
+            passed = finalScore >= thresholdValue,
+            score = finalScore,
+            peakScore = peakScore,
+            avgScore = avgScore,
             threshold = thresholdValue
         )
     }
@@ -216,6 +264,39 @@ object SherpaVoiceKey {
         val norm = sqrt(sumSq)
         if (norm <= 1e-9) return null
         return FloatArray(vector.size) { i -> (vector[i] / norm).toFloat() }
+    }
+
+    private fun averageAndNormalize(vectors: List<FloatArray>): FloatArray? {
+        if (vectors.isEmpty()) return null
+        val dimension = vectors.first().size
+        if (dimension <= 0) return null
+        val valid = vectors.filter { it.size == dimension && it.all { v -> v.isFinite() } }
+        if (valid.isEmpty()) return null
+        val sum = DoubleArray(dimension)
+        for (vector in valid) {
+            for (i in 0 until dimension) {
+                sum[i] += vector[i].toDouble()
+            }
+        }
+        val average = FloatArray(dimension) { i -> (sum[i] / valid.size).toFloat() }
+        return normalize(average)
+    }
+
+    private fun encodeVector(vector: FloatArray): JSONArray {
+        val array = JSONArray()
+        for (value in vector) array.put(value.toDouble())
+        return array
+    }
+
+    private fun decodeVector(array: JSONArray): FloatArray? {
+        if (array.length() == 0) return null
+        val out = FloatArray(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.optDouble(i, Double.NaN)
+            if (value.isNaN() || value.isInfinite()) return null
+            out[i] = value.toFloat()
+        }
+        return out
     }
 
     @Synchronized

@@ -130,6 +130,7 @@ sealed interface SherpaVoiceCaptureState {
         val takeIndex: Int,
         val totalTakes: Int,
         val secondsLeft: Int,
+        val instruction: String,
         val phrase: String,
         val captured: Int
     ) : SherpaVoiceCaptureState
@@ -261,6 +262,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _hasSherpaEmbeddings = MutableStateFlow(false)
     val hasSherpaEmbeddings: StateFlow<Boolean> = _hasSherpaEmbeddings.asStateFlow()
 
+    private val _sherpaEmbeddingCount = MutableStateFlow(0)
+    val sherpaEmbeddingCount: StateFlow<Int> = _sherpaEmbeddingCount.asStateFlow()
+
     private val _sherpaVoiceCaptureState =
         MutableStateFlow<SherpaVoiceCaptureState>(SherpaVoiceCaptureState.Idle)
     val sherpaVoiceCaptureState: StateFlow<SherpaVoiceCaptureState> =
@@ -283,7 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hasVoiceKeyVector: Boolean,
         val sherpaVoiceEnabled: Boolean,
         val sherpaVoiceThreshold: Float,
-        val hasSherpaEmbeddings: Boolean
+        val sherpaEmbeddingCount: Int
     )
 
     private data class ImportApplyResult(
@@ -328,7 +332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasVoiceKeyVector = VoiceKeyRepository.hasVector(app),
                     sherpaVoiceEnabled = SherpaVoiceKey.isEnabled(app),
                     sherpaVoiceThreshold = SherpaVoiceKey.threshold(app),
-                    hasSherpaEmbeddings = SherpaVoiceKey.hasEmbeddings(app)
+                    sherpaEmbeddingCount = SherpaVoiceKey.loadEmbeddings(app).size
                 )
             }
             _commands.value = loaded.commands
@@ -347,7 +351,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _hasVoiceKeyVector.value = loaded.hasVoiceKeyVector
             _sherpaVoiceEnabled.value = loaded.sherpaVoiceEnabled
             _sherpaVoiceThreshold.value = loaded.sherpaVoiceThreshold
-            _hasSherpaEmbeddings.value = loaded.hasSherpaEmbeddings
+            _hasSherpaEmbeddings.value = loaded.sherpaEmbeddingCount > 0
+            _sherpaEmbeddingCount.value = loaded.sherpaEmbeddingCount
             if (loaded.floatingBubbleEnabled) {
                 FloatingButtonService.start(app)
             }
@@ -632,7 +637,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled && !_hasSherpaEmbeddings.value) {
             _sherpaVoiceEnabled.value = false
             showMessage(
-                "Primero graba tu voz (3 tomas de 2.5 s) para activar el portero Sherpa-ONNX."
+                "Primero graba tu voz (6 tomas de 2.5 s) para activar el portero Sherpa-ONNX."
             )
             return
         }
@@ -653,11 +658,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSherpaVoiceKey() {
         SherpaVoiceKey.clear(app)
         _hasSherpaEmbeddings.value = false
+        _sherpaEmbeddingCount.value = 0
         _sherpaVoiceEnabled.value = false
         showToast("Huella de voz Sherpa-ONNX borrada.")
     }
 
     fun captureSherpaVoice() {
+        startSherpaVoiceCapture(extraTake = false)
+    }
+
+    /** Suma una toma extra sin borrar las huellas anteriores. */
+    fun captureSherpaExtraTake() {
+        startSherpaVoiceCapture(extraTake = true)
+    }
+
+    private fun startSherpaVoiceCapture(extraTake: Boolean) {
         if (sherpaVoiceCaptureJob?.isActive == true) return
         sherpaVoiceCaptureJob = viewModelScope.launch {
             _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Preparing
@@ -701,35 +716,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     delay(150)
                 }
 
+                val prompts = if (extraTake) {
+                    listOf(SherpaVoiceKeyCalibrator.EXTRA_PROMPT)
+                } else {
+                    SherpaVoiceKeyCalibrator.PROMPTS
+                }
+                val firstPrompt = prompts.first()
                 _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Recording(
                     takeIndex = 1,
-                    totalTakes = SherpaVoiceKeyCalibrator.DEFAULT_TAKES,
+                    totalTakes = prompts.size,
                     secondsLeft = 3,
-                    phrase = SherpaVoiceKeyCalibrator.PHRASES.first(),
+                    instruction = firstPrompt.instruction,
+                    phrase = firstPrompt.phrase,
                     captured = 0
                 )
-                val embeddings = SherpaVoiceKeyCalibrator.capture(app) { progress ->
+                val newEmbeddings = SherpaVoiceKeyCalibrator.capture(
+                    context = app,
+                    prompts = prompts
+                ) { progress ->
                     _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Recording(
                         takeIndex = progress.takeIndex,
                         totalTakes = progress.totalTakes,
                         secondsLeft = progress.secondsLeft,
+                        instruction = progress.instruction,
                         phrase = progress.phrase,
                         captured = progress.captured
                     )
                 }
-                val saved = withContext(Dispatchers.IO) {
-                    SherpaVoiceKey.saveEmbeddings(app, embeddings)
+                val totalCount = withContext(Dispatchers.IO) {
+                    if (extraTake) {
+                        val existing = SherpaVoiceKey.loadEmbeddings(app)
+                        val combined = existing + newEmbeddings
+                        if (SherpaVoiceKey.saveEmbeddings(app, combined)) {
+                            combined.size
+                        } else {
+                            -1
+                        }
+                    } else {
+                        if (SherpaVoiceKey.saveEmbeddings(app, newEmbeddings)) {
+                            newEmbeddings.size
+                        } else {
+                            -1
+                        }
+                    }
                 }
-                if (!saved) {
+                if (totalCount < 0) {
                     throw IllegalStateException("No se pudo guardar la huella de voz.")
                 }
-                SherpaVoiceKey.setEnabled(app, true)
+                if (!extraTake) {
+                    SherpaVoiceKey.setEnabled(app, true)
+                    _sherpaVoiceEnabled.value = true
+                } else {
+                    // Mantiene el estado del switch; solo suma la toma extra.
+                    _sherpaVoiceEnabled.value = SherpaVoiceKey.isEnabled(app)
+                }
                 _hasSherpaEmbeddings.value = true
-                _sherpaVoiceEnabled.value = true
+                _sherpaEmbeddingCount.value = totalCount
                 _sherpaVoiceCaptureState.value =
-                    SherpaVoiceCaptureState.Success(embeddings.size)
+                    SherpaVoiceCaptureState.Success(totalCount)
                 showToast(
-                    "Huella de voz guardada: ${embeddings.size} tomas normalizadas."
+                    "Huella de voz guardada: $totalCount tomas normalizadas."
                 )
             } catch (e: CancellationException) {
                 _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Idle

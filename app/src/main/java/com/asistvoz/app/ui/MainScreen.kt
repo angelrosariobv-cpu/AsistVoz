@@ -170,6 +170,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val sherpaVoiceEnabled by viewModel.sherpaVoiceEnabled.collectAsStateWithLifecycle()
     val sherpaVoiceThreshold by viewModel.sherpaVoiceThreshold.collectAsStateWithLifecycle()
     val hasSherpaEmbeddings by viewModel.hasSherpaEmbeddings.collectAsStateWithLifecycle()
+    val sherpaEmbeddingCount by viewModel.sherpaEmbeddingCount.collectAsStateWithLifecycle()
     val sherpaVoiceCaptureState by viewModel.sherpaVoiceCaptureState
         .collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
@@ -611,12 +612,17 @@ fun MainScreen(viewModel: MainViewModel) {
                         enabled = sherpaVoiceEnabled,
                         threshold = sherpaVoiceThreshold,
                         hasEmbeddings = hasSherpaEmbeddings,
+                        embeddingCount = sherpaEmbeddingCount,
                         captureState = sherpaVoiceCaptureState,
                         onToggle = { viewModel.setSherpaVoiceEnabled(it) },
                         onThresholdChange = { viewModel.setSherpaVoiceThreshold(it) },
                         onCapture = {
                             showSherpaVoiceDialog = true
                             viewModel.captureSherpaVoice()
+                        },
+                        onCaptureExtra = {
+                            showSherpaVoiceDialog = true
+                            viewModel.captureSherpaExtraTake()
                         },
                         onClear = { viewModel.clearSherpaVoiceKey() }
                     )
@@ -1592,10 +1598,12 @@ private fun SherpaVoiceKeyCard(
     enabled: Boolean,
     threshold: Float,
     hasEmbeddings: Boolean,
+    embeddingCount: Int,
     captureState: SherpaVoiceCaptureState,
     onToggle: (Boolean) -> Unit,
     onThresholdChange: (Float) -> Unit,
     onCapture: () -> Unit,
+    onCaptureExtra: () -> Unit,
     onClear: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1650,7 +1658,8 @@ private fun SherpaVoiceKeyCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (hasEmbeddings) {
-                            "Huella lista: 3 tomas normalizadas guardadas."
+                            "Huella lista: $embeddingCount tomas normalizadas guardadas " +
+                                "(individuales + centroide)."
                         } else {
                             "Sin huella: graba tu voz para poder activarlo."
                         },
@@ -1673,8 +1682,26 @@ private fun SherpaVoiceKeyCard(
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Text("Grabar mi voz (3 tomas de 2.5 s)")
+                Text("Grabar mi voz (6 tomas de 2.5 s)")
             }
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
+                onClick = onCaptureExtra,
+                enabled = !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text("+ Añadir toma extra")
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "La calibración de 6 tomas cubre voz normal cerca/lejos, tono suave, " +
+                    "tono firme rápido, voz casual y pausa. «+ Añadir toma extra» suma una toma " +
+                    "sin borrar las anteriores para reforzar un tono.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = onClear,
@@ -1748,8 +1775,8 @@ private fun SherpaVoiceCalibrationDialog(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Se grabarán 3 tomas de 2.5 s y se guardarán 3 huellas " +
-                            "normalizadas en el dispositivo.",
+                        text = "Se graban tomas de 2.5 s con tonos variados y se guardan " +
+                            "las huellas normalizadas (individuales + centroide) en el dispositivo.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
@@ -1771,6 +1798,13 @@ private fun SherpaVoiceCalibrationDialog(
                                 color = colors.primary
                             )
                             Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = state.instruction,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface
+                            )
+                            Spacer(Modifier.height(6.dp))
                             Text(
                                 text = "Di ahora: «${state.phrase}»",
                                 style = MaterialTheme.typography.titleLarge,
@@ -1800,8 +1834,8 @@ private fun SherpaVoiceCalibrationDialog(
 
                         is SherpaVoiceCaptureState.Success -> {
                             Text(
-                                text = "¡Huella guardada! ${state.count} tomas normalizadas. " +
-                                    "El portero Sherpa-ONNX quedó activado.",
+                                text = "¡Huella guardada! ${state.count} tomas normalizadas " +
+                                    "(individuales + centroide).",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = colors.primary

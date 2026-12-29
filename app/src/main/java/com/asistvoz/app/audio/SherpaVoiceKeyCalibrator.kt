@@ -17,30 +17,64 @@ data class SherpaVoiceCaptureProgress(
     val takeIndex: Int,
     val totalTakes: Int,
     val secondsLeft: Int,
+    val instruction: String,
     val phrase: String,
     val captured: Int
 )
 
+/** Instrucción corta + frase sugerida para cada toma de calibración. */
+data class SherpaVoicePrompt(
+    val instruction: String,
+    val phrase: String
+)
+
 /**
- * Calibración rápida de la Llave de voz Sherpa-ONNX:
- * - 3 tomas de 2,5 s con AudioRecord 16 kHz mono PCM 16 bits.
+ * Calibración de la Llave de voz Sherpa-ONNX:
+ * - 6 tomas de 2,5 s con tonos variados (o una toma extra de refuerzo).
  * - Extrae un embedding normalizado por toma con SherpaVoiceKey.
  * - Requiere que el servicio de escucha esté detenido (micrófono exclusivo).
  */
 object SherpaVoiceKeyCalibrator {
 
     private const val SAMPLE_RATE = SherpaVoiceKey.SAMPLE_RATE
-    const val DEFAULT_TAKES = 3
+    const val DEFAULT_TAKES = 6
     const val TAKE_DURATION_MS = 2500L
 
-    val PHRASES: List<String> = listOf(
-        "Jarvis enciende la linterna",
-        "Jarvis abre WhatsApp",
-        "Jarvis pon música"
+    val PROMPTS: List<SherpaVoicePrompt> = listOf(
+        SherpaVoicePrompt(
+            instruction = "Voz normal, cerca del teléfono",
+            phrase = "Jarvis enciende la linterna"
+        ),
+        SherpaVoicePrompt(
+            instruction = "Voz normal, a distancia de brazo",
+            phrase = "Jarvis apaga la linterna"
+        ),
+        SherpaVoicePrompt(
+            instruction = "Tono suave / bajo",
+            phrase = "Jarvis enciende"
+        ),
+        SherpaVoicePrompt(
+            instruction = "Tono firme / más rápido",
+            phrase = "Jarvis captura"
+        ),
+        SherpaVoicePrompt(
+            instruction = "Voz natural casual",
+            phrase = "Jarvis qué hora es"
+        ),
+        SherpaVoicePrompt(
+            instruction = "Tono normal con ligera pausa",
+            phrase = "Jarvis… pausa"
+        )
+    )
+
+    val EXTRA_PROMPT: SherpaVoicePrompt = SherpaVoicePrompt(
+        instruction = "Refuerzo: usa el tono que quieras reforzar",
+        phrase = "Jarvis + tu comando"
     )
 
     suspend fun capture(
         context: Context,
+        prompts: List<SherpaVoicePrompt> = PROMPTS,
         onProgress: (SherpaVoiceCaptureProgress) -> Unit = {}
     ): List<FloatArray> = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
@@ -80,12 +114,14 @@ object SherpaVoiceKeyCalibrator {
                 throw IllegalStateException("El micrófono no pudo iniciar la grabación.")
             }
 
+            val totalTakes = prompts.size.coerceAtLeast(1)
             val capacity = (TAKE_DURATION_MS * SAMPLE_RATE / 1000L).toInt() + 4096
             val embeddings = ArrayList<FloatArray>()
 
-            for (take in 1..DEFAULT_TAKES) {
+            for (index in 0 until totalTakes) {
                 if (!isActive) break
-                val phrase = PHRASES[(take - 1) % PHRASES.size]
+                val take = index + 1
+                val prompt = prompts[index % prompts.size]
                 val pcm = ShortArray(capacity)
                 var sampleCount = 0
                 var lastReportedSecond = -1
@@ -101,9 +137,10 @@ object SherpaVoiceKeyCalibrator {
                         onProgress(
                             SherpaVoiceCaptureProgress(
                                 takeIndex = take,
-                                totalTakes = DEFAULT_TAKES,
+                                totalTakes = totalTakes,
                                 secondsLeft = secondsLeft,
-                                phrase = phrase,
+                                instruction = prompt.instruction,
+                                phrase = prompt.phrase,
                                 captured = embeddings.size
                             )
                         )
@@ -129,20 +166,21 @@ object SherpaVoiceKeyCalibrator {
                 onProgress(
                     SherpaVoiceCaptureProgress(
                         takeIndex = take,
-                        totalTakes = DEFAULT_TAKES,
+                        totalTakes = totalTakes,
                         secondsLeft = 0,
-                        phrase = phrase,
+                        instruction = prompt.instruction,
+                        phrase = prompt.phrase,
                         captured = embeddings.size
                     )
                 )
-                if (take < DEFAULT_TAKES && isActive) {
+                if (take < totalTakes && isActive) {
                     delay(250L)
                 }
             }
 
-            if (embeddings.size < DEFAULT_TAKES) {
+            if (embeddings.size < totalTakes) {
                 throw IllegalStateException(
-                    "Solo se capturaron ${embeddings.size} de $DEFAULT_TAKES tomas. Repite la grabación."
+                    "Solo se capturaron ${embeddings.size} de $totalTakes tomas. Repite la grabación."
                 )
             }
             embeddings

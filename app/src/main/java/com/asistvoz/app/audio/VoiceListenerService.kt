@@ -612,20 +612,20 @@ class VoiceListenerService : Service() {
                 SherpaVoiceKey.verify(appContext, pcm)
             }
             if (verification.checked) {
-                val scorePercent =
-                    (verification.score.coerceIn(0f, 1f) * 100f).roundToInt()
-                val thresholdPercent =
-                    (verification.threshold.coerceIn(0f, 1f) * 100f).roundToInt()
+                val scorePercent = percent(verification.score)
+                val peakPercent = percent(verification.peakScore)
+                val thresholdPercent = percent(verification.threshold)
                 VoiceStateStore.setVoiceSimilarity(scorePercent)
                 if (!verification.passed) {
                     val diagnostic =
                         "Ignorado por voz (Sherpa): $scorePercent% < $thresholdPercent% " +
-                            "| «$lookupText»"
+                            "(pico $peakPercent%) | «$lookupText»"
                     Log.d(WAKE_LOG_TAG, diagnostic)
                     VoiceStateStore.setWakeDiagnostic(diagnostic)
                     return false
                 }
-                val verifiedDiagnostic = "Voz verificada (Sherpa): $scorePercent%"
+                val verifiedDiagnostic =
+                    "Voz verificada (Sherpa): $scorePercent% (pico $peakPercent%)"
                 sherpaVoiceDiagnostic = verifiedDiagnostic
                 Log.d(WAKE_LOG_TAG, verifiedDiagnostic)
             }
