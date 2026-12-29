@@ -22,10 +22,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceStateStore
+import com.asistvoz.app.ui.theme.ThemeColorRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +71,7 @@ class FloatingButtonService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ThemeColorRepository.initialize(applicationContext)
         if (!Settings.canDrawOverlays(this)) {
             stopSelf()
             return
@@ -89,6 +92,11 @@ class FloatingButtonService : Service() {
             VoiceStateStore.state.collect { state ->
                 bubbleView?.setListening(state.pushToTalkActive)
                 bubbleView?.setLoopActive(state.isRepeating)
+            }
+        }
+        scope.launch {
+            ThemeColorRepository.accent.collect { color ->
+                bubbleView?.setAccentColor(color.toArgb())
             }
         }
     }
@@ -289,7 +297,7 @@ class FloatingButtonService : Service() {
 private class BubbleView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
-    private val green = Color.parseColor("#00FF1A")
+    private var accentColor = ThemeColorRepository.accent.value.toArgb()
     private var listening = false
     private var loopActive = false
     private var pulse = 0f
@@ -297,12 +305,12 @@ private class BubbleView(context: Context) : View(context) {
 
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(46, 0, 255, 26)
+        color = withAlpha(accentColor, 46)
     }
     private val pulsePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(3f)
-        color = green
+        color = accentColor
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -311,17 +319,28 @@ private class BubbleView(context: Context) : View(context) {
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.5f)
-        color = green
+        color = accentColor
     }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = green
+        color = accentColor
     }
     private val iconStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2f)
         strokeCap = Paint.Cap.ROUND
-        color = green
+        color = accentColor
+    }
+
+    fun setAccentColor(color: Int) {
+        if (accentColor == color) return
+        accentColor = color
+        haloPaint.color = withAlpha(color, 46)
+        pulsePaint.color = color
+        ringPaint.color = color
+        iconPaint.color = color
+        iconStroke.color = color
+        invalidate()
     }
 
     fun setListening(active: Boolean) {
@@ -409,3 +428,6 @@ private class BubbleView(context: Context) : View(context) {
 
     private fun dp(value: Float): Float = value * density
 }
+
+private fun withAlpha(color: Int, alpha: Int): Int =
+    Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))

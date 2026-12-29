@@ -7,6 +7,7 @@ import androidx.activity.viewModels
 import com.asistvoz.app.ui.MainScreen
 import com.asistvoz.app.ui.MainViewModel
 import com.asistvoz.app.ui.theme.AsistVozTheme
+import com.asistvoz.app.ui.theme.ThemeColorRepository
 
 class MainActivity : ComponentActivity() {
 
@@ -14,6 +15,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ThemeColorRepository.initialize(applicationContext)
         setContent {
             AsistVozTheme {
                 MainScreen(viewModel)

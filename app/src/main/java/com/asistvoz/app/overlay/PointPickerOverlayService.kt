@@ -22,8 +22,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.compose.ui.graphics.toArgb
 import com.asistvoz.app.MainActivity
 import com.asistvoz.app.data.ScreenPoint
+import com.asistvoz.app.ui.theme.ThemeColorRepository
 
 /**
  * Overlay transparente a pantalla completa (TYPE_APPLICATION_OVERLAY) para
@@ -53,6 +55,7 @@ class PointPickerOverlayService : Service() {
     }
 
     private fun startPicker(intent: Intent) {
+        ThemeColorRepository.initialize(applicationContext)
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(
                 this,
@@ -77,11 +80,12 @@ class PointPickerOverlayService : Service() {
             return
         }
         windowManager = wm
+        val accent = ThemeColorRepository.accent.value.toArgb()
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
         }
-        val reticle = ReticleView(this).apply {
+        val reticle = ReticleView(this, accent).apply {
             setFraction(initialX, initialY)
         }
         root.addView(
@@ -93,8 +97,8 @@ class PointPickerOverlayService : Service() {
         )
 
         val hint = TextView(this).apply {
-            text = "Toca o arrastra la mira verde neón hasta el punto exacto y pulsa «Guardar punto»."
-            setTextColor(Color.parseColor("#00FF1A"))
+            text = "Toca o arrastra la mira hasta el punto exacto y pulsa «Guardar punto»."
+            setTextColor(accent)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
             setPadding(dp(14), dp(10), dp(14), dp(10))
@@ -102,7 +106,7 @@ class PointPickerOverlayService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(16).toFloat()
                 setColor(Color.parseColor("#E60D110E"))
-                setStroke(dp(1), Color.parseColor("#9900FF1A"))
+                setStroke(dp(1), applyAlpha(accent, 0x99))
             }
             isClickable = false
             isFocusable = false
@@ -130,9 +134,9 @@ class PointPickerOverlayService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(28).toFloat()
                 setColor(Color.parseColor("#E60D110E"))
-                setStroke(dp(1), Color.parseColor("#00FF1A"))
+                setStroke(dp(1), accent)
             },
-            textColor = Color.parseColor("#00FF1A")
+            textColor = accent
         ).apply {
             setOnClickListener { closeOverlay(returnToApp = true) }
         }
@@ -141,7 +145,7 @@ class PointPickerOverlayService : Service() {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(28).toFloat()
-                setColor(Color.parseColor("#00FF1A"))
+                setColor(accent)
             },
             textColor = Color.BLACK
         ).apply {
@@ -271,7 +275,7 @@ class PointPickerOverlayService : Service() {
  * Vista a pantalla completa que dibuja la mira verde neón y actualiza sus
  * coordenadas relativas (0..1) al tocar o arrastrar.
  */
-private class ReticleView(context: Context) : View(context) {
+private class ReticleView(context: Context, accentColor: Int) : View(context) {
 
     var fractionX: Float = 0.5f
         private set
@@ -279,21 +283,21 @@ private class ReticleView(context: Context) : View(context) {
         private set
 
     private val density = resources.displayMetrics.density
-    private val green = Color.parseColor("#00FF1A")
+    private val accent = accentColor
 
     private val fillOuterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(34, 0, 255, 26)
+        color = applyAlpha(accent, 34)
     }
     private val fillInnerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(58, 0, 255, 26)
+        color = applyAlpha(accent, 58)
     }
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.5f)
         strokeCap = Paint.Cap.ROUND
-        color = green
+        color = accent
     }
     private val darkLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -304,7 +308,7 @@ private class ReticleView(context: Context) : View(context) {
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = dp(2.5f)
-        color = green
+        color = accent
     }
     private val darkRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -313,11 +317,11 @@ private class ReticleView(context: Context) : View(context) {
     }
     private val dotHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(80, 0, 255, 26)
+        color = applyAlpha(accent, 80)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = green
+        color = accent
     }
 
     fun setFraction(x: Float, y: Float) {
@@ -379,3 +383,6 @@ private class ReticleView(context: Context) : View(context) {
 
     private fun dp(value: Float): Float = value * density
 }
+
+private fun applyAlpha(color: Int, alpha: Int): Int =
+    Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))

@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -115,6 +116,8 @@ import com.asistvoz.app.data.TextNormalizer
 import com.asistvoz.app.data.VoiceCommand
 import com.asistvoz.app.data.expandedAliasPhrases
 import com.asistvoz.app.overlay.ScreenPointPickerState
+import com.asistvoz.app.ui.theme.NeonPreset
+import com.asistvoz.app.ui.theme.ThemeColorRepository
 import com.asistvoz.app.ui.theme.neonGlow
 import com.asistvoz.app.update.AppUpdater
 import kotlinx.coroutines.delay
@@ -175,6 +178,7 @@ fun MainScreen(viewModel: MainViewModel) {
         .collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val accentHex by ThemeColorRepository.accentHex.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var section by remember { mutableStateOf(MainSection.COMMANDS) }
@@ -188,6 +192,7 @@ fun MainScreen(viewModel: MainViewModel) {
     var showVoiceKeyDialog by remember { mutableStateOf(false) }
     var showKeywordTemplateDialog by remember { mutableStateOf(false) }
     var showSherpaVoiceDialog by remember { mutableStateOf(false) }
+    var showColorDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -355,7 +360,7 @@ fun MainScreen(viewModel: MainViewModel) {
         voice.status == ListenerStatus.LISTENING -> ListeningVisual(
             title = "Escuchando",
             subtitle = "Toca para detener la escucha",
-            container = Color(0xFF0B120C),
+            container = colors.surfaceContainer,
             content = colors.primary,
             icon = Icons.Default.Stop,
             iconTint = colors.primary,
@@ -424,6 +429,7 @@ fun MainScreen(viewModel: MainViewModel) {
                     modifier = Modifier.neonGlow(
                         cornerRadius = 16.dp,
                         glowRadius = 22.dp,
+                        color = colors.primary,
                         alpha = 0.65f
                     ),
                     containerColor = colors.primary,
@@ -460,7 +466,8 @@ fun MainScreen(viewModel: MainViewModel) {
                         },
                         onImportBackup = {
                             importBackupLauncher.launch(arrayOf("application/json"))
-                        }
+                        },
+                        onOpenColor = { showColorDialog = true }
                     )
                 }
 
@@ -518,7 +525,8 @@ fun MainScreen(viewModel: MainViewModel) {
                     },
                     onImportBackup = {
                         importBackupLauncher.launch(arrayOf("application/json"))
-                    }
+                    },
+                    onOpenColor = { showColorDialog = true }
                 )
             }
 
@@ -918,6 +926,19 @@ fun MainScreen(viewModel: MainViewModel) {
         )
     }
 
+    if (showColorDialog) {
+        NeonColorDialog(
+            currentHex = accentHex,
+            onSelectPreset = { preset ->
+                ThemeColorRepository.setAccent(context, preset.hex, preset.alias)
+            },
+            onApplyCustom = { hex ->
+                ThemeColorRepository.setAccent(context, hex, null)
+            },
+            onDismiss = { showColorDialog = false }
+        )
+    }
+
     pendingImport?.let { info ->
         AlertDialog(
             onDismissRequest = { viewModel.cancelImport() },
@@ -974,7 +995,8 @@ fun MainScreen(viewModel: MainViewModel) {
 private fun Header(
     versionName: String,
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit
+    onImportBackup: () -> Unit,
+    onOpenColor: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
@@ -1006,7 +1028,13 @@ private fun Header(
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        Spacer(Modifier.width(2.dp))
+        IconButton(onClick = onOpenColor) {
+            Icon(
+                imageVector = Icons.Default.Palette,
+                contentDescription = "Color de neón",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
         Box {
             IconButton(onClick = { menuExpanded = true }) {
                 Icon(
@@ -1051,6 +1079,7 @@ private fun ListeningControlCard(
             .neonGlow(
                 cornerRadius = 28.dp,
                 glowRadius = 24.dp,
+                color = MaterialTheme.colorScheme.primary,
                 alpha = 0.6f
             )
     }
@@ -1081,6 +1110,7 @@ private fun ListeningControlCard(
                 circleModifier = circleModifier.neonGlow(
                     cornerRadius = 39.dp,
                     glowRadius = 20.dp,
+                    color = MaterialTheme.colorScheme.primary,
                     alpha = 0.7f
                 )
             }
@@ -1744,7 +1774,7 @@ private fun SherpaVoiceCalibrationDialog(
     onClose: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val neonGreen = Color(0xFF00FF1A)
+    val neonGreen = colors.primary
     val busy = state is SherpaVoiceCaptureState.Preparing ||
         state is SherpaVoiceCaptureState.Recording
 
@@ -1902,6 +1932,245 @@ private fun SherpaVoiceCalibrationDialog(
         }
     }
 }
+
+@Composable
+private fun NeonColorDialog(
+    currentHex: String,
+    onSelectPreset: (NeonPreset) -> Unit,
+    onApplyCustom: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val initial = remember { parseHexChannels(currentHex) ?: intArrayOf(0, 255, 26) }
+    var hexField by remember { mutableStateOf(currentHex) }
+    var red by remember { mutableStateOf(initial[0]) }
+    var green by remember { mutableStateOf(initial[1]) }
+    var blue by remember { mutableStateOf(initial[2]) }
+
+    LaunchedEffect(currentHex) {
+        val ch = parseHexChannels(currentHex) ?: return@LaunchedEffect
+        hexField = currentHex
+        red = ch[0]
+        green = ch[1]
+        blue = ch[2]
+    }
+
+    val validHex = ThemeColorRepository.normalizeHex(hexField) != null
+    val previewColor = Color(red / 255f, green / 255f, blue / 255f)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 740.dp),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        text = "Color de neón",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Toca un color predefinido o crea uno personalizado. " +
+                            "El icono de la app cambia al más cercano sin cerrar la aplicación.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    ThemeColorRepository.PRESETS.forEach { preset ->
+                        val selected = preset.hex.equals(currentHex, ignoreCase = true)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectPreset(preset) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) colors.primary else colors.outlineVariant
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Color(
+                                                ThemeColorRepository.argbFromHex(preset.hex)
+                                                    .toLong() and 0xFFFFFFFFL
+                                            )
+                                        )
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = preset.hex,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant
+                                    )
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Color seleccionado",
+                                        tint = colors.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = "Personalizado",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = hexField,
+                        onValueChange = { input ->
+                            hexField = input
+                            parseHexChannels(input)?.let { ch ->
+                                red = ch[0]
+                                green = ch[1]
+                                blue = ch[2]
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Color #RRGGBB") },
+                        isError = !validHex,
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(previewColor)
+                            .border(1.dp, colors.outlineVariant, RoundedCornerShape(14.dp))
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ColorChannelSlider(
+                        label = "R",
+                        value = red,
+                        onValueChange = {
+                            red = it
+                            hexField = channelsToHex(red, green, blue)
+                        }
+                    )
+                    ColorChannelSlider(
+                        label = "G",
+                        value = green,
+                        onValueChange = {
+                            green = it
+                            hexField = channelsToHex(red, green, blue)
+                        }
+                    )
+                    ColorChannelSlider(
+                        label = "B",
+                        value = blue,
+                        onValueChange = {
+                            blue = it
+                            hexField = channelsToHex(red, green, blue)
+                        }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text("Cerrar")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                ThemeColorRepository.normalizeHex(hexField)?.let(onApplyCustom)
+                            },
+                            enabled = validHex,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Aplicar personalizado")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColorChannelSlider(
+    label: String,
+    value: Int,
+    onValueChange: (Int) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "$label: $value",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.roundToInt().coerceIn(0, 255)) },
+            valueRange = 0f..255f
+        )
+    }
+}
+
+private fun parseHexChannels(raw: String): IntArray? {
+    val normalized = ThemeColorRepository.normalizeHex(raw) ?: return null
+    return intArrayOf(
+        normalized.substring(1, 3).toInt(16),
+        normalized.substring(3, 5).toInt(16),
+        normalized.substring(5, 7).toInt(16)
+    )
+}
+
+private fun channelsToHex(r: Int, g: Int, b: Int): String =
+    String.format(
+        Locale.US,
+        "#%02X%02X%02X",
+        r.coerceIn(0, 255),
+        g.coerceIn(0, 255),
+        b.coerceIn(0, 255)
+    )
 
 private fun parseGrammarPhrases(grammarJson: String): List<String> {
     if (grammarJson.isBlank()) return emptyList()
@@ -2622,7 +2891,7 @@ private fun KeywordTemplateDialog(
     onClose: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val neonGreen = Color(0xFF00FF1A)
+    val neonGreen = colors.primary
     val busy = state is KeywordTemplateCaptureState.Preparing ||
         state is KeywordTemplateCaptureState.Recording
 
@@ -2966,7 +3235,7 @@ private fun VoiceKeyCalibrationDialog(
     onClose: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val neonGreen = Color(0xFF00FF1A)
+    val neonGreen = colors.primary
     val dimGray = Color(0xFF667068)
     val currentText = when (state) {
         is VoiceKeyCaptureState.Recording -> state.text
@@ -3360,6 +3629,7 @@ private fun PanelCommandButton(
             .neonGlow(
                 cornerRadius = 22.dp,
                 glowRadius = 12.dp,
+                color = colors.primary,
                 alpha = 0.28f
             )
             .clip(shape)

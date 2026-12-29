@@ -4,40 +4,47 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-// Paleta Negro + Verde Neón.
+// Paleta Negro + color de acento neón dinámico (por defecto Verde Neón).
 internal val NeonGreen = Color(0xFF00FF1A)
+val LocalAccentColor = staticCompositionLocalOf { NeonGreen }
 
-private val AsistVozColors = darkColorScheme(
-    primary = NeonGreen,
+private fun buildAsistVozColors(accent: Color) = darkColorScheme(
+    primary = accent,
     onPrimary = Color(0xFF000000),
-    primaryContainer = Color(0xFF063B0D),
-    onPrimaryContainer = Color(0xFFB6FFB8),
-    secondary = Color(0xFF39FF88),
+    primaryContainer = lerp(Color(0xFF0D110E), accent, 0.22f),
+    onPrimaryContainer = lerp(accent, Color.White, 0.72f),
+    secondary = lerp(accent, Color.White, 0.28f),
     onSecondary = Color(0xFF000000),
-    secondaryContainer = Color(0xFF0A2412),
-    onSecondaryContainer = Color(0xFFC8FFD4),
-    tertiary = Color(0xFF7CFFCB),
+    secondaryContainer = lerp(Color(0xFF0D110E), accent, 0.14f),
+    onSecondaryContainer = lerp(accent, Color.White, 0.75f),
+    tertiary = lerp(accent, Color.White, 0.45f),
     onTertiary = Color(0xFF000000),
     background = Color(0xFF000000),
     onBackground = Color(0xFFFFFFFF),
     surface = Color(0xFF0D110E),
     onSurface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFF111A13),
+    surfaceVariant = Color(0xFF111613),
     onSurfaceVariant = Color(0xFFA0A8A2),
-    outline = NeonGreen,
-    outlineVariant = Color(0xFF1E3322),
+    outline = accent,
+    outlineVariant = lerp(Color(0xFF0D110E), accent, 0.18f),
     error = Color(0xFFFF6B6B),
     onError = Color(0xFF2B0000),
     errorContainer = Color(0xFF3A0B0B),
     onErrorContainer = Color(0xFFFFDAD6),
-    surfaceContainer = Color(0xFF0B120C),
-    surfaceContainerHigh = Color(0xFF0D1710),
-    surfaceContainerLow = Color(0xFF070A08)
+    surfaceContainer = lerp(Color(0xFF0D110E), accent, 0.09f),
+    surfaceContainerHigh = lerp(Color(0xFF0D110E), accent, 0.13f),
+    surfaceContainerLow = lerp(Color(0xFF0D110E), accent, 0.04f)
 )
 
 private val AsistVozTypography = Typography(
@@ -74,9 +81,13 @@ private val AsistVozTypography = Typography(
 
 @Composable
 fun AsistVozTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = AsistVozColors,
-        typography = AsistVozTypography,
-        content = content
-    )
+    val accent by ThemeColorRepository.accent.collectAsState()
+    val colors = remember(accent) { buildAsistVozColors(accent) }
+    CompositionLocalProvider(LocalAccentColor provides accent) {
+        MaterialTheme(
+            colorScheme = colors,
+            typography = AsistVozTypography,
+            content = content
+        )
+    }
 }

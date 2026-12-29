@@ -392,6 +392,31 @@ class VoiceListenerService : Service() {
         val recognizer = Recognizer(model, SAMPLE_RATE.toFloat(), grammar)
         lastPartialUiMs = 0L
         lastPartialUiText = ""
+
+        // Arquitectura de dos túneles (Sherpa-ONNX delante de Vosk):
+        // - gateActive=false (Sherpa apagado/sin huellas): Vosk directo como antes.
+        // - gateActive=true: el audio solo llega a Vosk tras validar la voz.
+        var gateActive = SherpaVoiceKey.isEnabled(appContext) &&
+            SherpaVoiceKey.hasEmbeddings(appContext)
+        var tunnelOpen = !gateActive
+        var lastGateEvalMs = 0L
+        var lastGateLogMs = 0L
+        var lastVoiceAtMs = 0L
+        var gateVoiceActive = false
+
+        fun feedVosk(samples: ShortArray, length: Int) {
+            if (length <= 0) return
+            if (recognizer.acceptWaveForm(samples, length)) {
+                processResult(
+                    json = recognizer.result,
+                    priority = false,
+                    requireActivation = true
+                )
+            } else {
+                updatePartialUi(recognizer)
+            }
+        }
+
         try {
             val chunk = ShortArray(CHUNK_SAMPLES)
             var lastRevisionCheckMs = 0L
@@ -400,6 +425,9 @@ class VoiceListenerService : Service() {
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs - lastRevisionCheckMs >= 500L) {
                     lastRevisionCheckMs = nowMs
+                    val gateNow = SherpaVoiceKey.isEnabled(appContext) &&
+                        SherpaVoiceKey.hasEmbeddings(appContext)
+                    if (gateNow != gateActive) return ContinuousResult.RELOAD
                     if (reloadRequested.getAndSet(false) ||
                         GrammarRevision.current(appContext) != loadedRevision
                     ) {
@@ -413,34 +441,105 @@ class VoiceListenerService : Service() {
                 }
                 if (read == 0) continue
 
-                // Alimenta el buffer circular en paralelo, sin retrasar Vosk.
+                // Alimenta siempre el buffer circular de 2,5 s en paralelo.
                 ringBuffer.append(chunk, read)
+                val now = SystemClock.elapsedRealtime()
 
-                if (recognizer.acceptWaveForm(chunk, read)) {
-                    processResult(
-                        json = recognizer.result,
-                        priority = false,
-                        requireActivation = true
-                    )
-                } else {
-                    val partial = parseTextField(recognizer.partialResult, "partial")
-                    if (partial.isNotEmpty()) {
-                        val display = if (partial == "unk") "[unk]" else partial
-                        val nowUi = SystemClock.elapsedRealtime()
-                        if (display != lastPartialUiText &&
-                            (lastPartialUiMs == 0L || nowUi - lastPartialUiMs >= PARTIAL_UI_INTERVAL_MS)
-                        ) {
-                            lastPartialUiText = display
-                            lastPartialUiMs = nowUi
-                            VoiceStateStore.setLastPhrase(display)
-                        }
+                if (!gateActive) {
+                    // Modo directo: Sherpa apagado o sin huellas guardadas.
+                    feedVosk(chunk, read)
+                    continue
+                }
+
+                val rms = computeRms(chunk, read)
+                if (tunnelOpen) {
+                    // Túnel 2 abierto: audio en tiempo real hacia Vosk.
+                    if (rms >= GATE_RMS_THRESHOLD) lastVoiceAtMs = now
+                    feedVosk(chunk, read)
+                    if (now - lastVoiceAtMs >= GATE_GRACE_MS) {
+                        tunnelOpen = false
+                        gateVoiceActive = false
+                        runCatching { recognizer.reset() }
+                        lastPartialUiMs = 0L
+                        lastPartialUiText = ""
+                        lastGateEvalMs = now
+                        lastVoiceAtMs = 0L
+                        Log.d(GATE_TAG, "Túnel 2 cerrado tras gracia de ${GATE_GRACE_MS} ms; recognizer.reset()")
                     }
+                    continue
+                }
+
+                // Túnel 1: portero biométrico (RMS + Sherpa). Se evalúa cada
+                // 400 ms mientras hay voz y también al terminar una frase corta.
+                val voiceActive = rms >= GATE_RMS_THRESHOLD
+                val shouldEvaluate = (voiceActive &&
+                    now - lastGateEvalMs >= GATE_EVAL_INTERVAL_MS) ||
+                    (!voiceActive && gateVoiceActive &&
+                        now - lastGateEvalMs >= GATE_EVAL_END_MIN_MS)
+                gateVoiceActive = voiceActive
+                if (!shouldEvaluate) continue
+                lastGateEvalMs = now
+                val pcmWindow = ringBuffer.snapshotLast(AudioRingBuffer.TWO_SECONDS)
+                if (pcmWindow.isEmpty()) continue
+                val verification = runBlocking(Dispatchers.Default) {
+                    SherpaVoiceKey.verify(appContext, pcmWindow)
+                }
+                if (!verification.checked) continue
+                val scorePercent = percent(verification.score)
+                val thresholdPercent = percent(verification.threshold)
+                if (!verification.passed) {
+                    if (now - lastGateLogMs >= GATE_EVAL_INTERVAL_MS) {
+                        lastGateLogMs = now
+                        Log.d(GATE_TAG, "Bloqueado: $scorePercent% < $thresholdPercent%")
+                    }
+                    continue
+                }
+
+                // Túnel 2: voz propia confirmada. Enviar últimos ~1,5 s a Vosk
+                // para no cortar el inicio de «Jarvis» y seguir en tiempo real.
+                tunnelOpen = true
+                gateVoiceActive = false
+                lastVoiceAtMs = now
+                lastPartialUiMs = 0L
+                lastPartialUiText = ""
+                val prefill = ringBuffer.snapshotLast(AudioRingBuffer.PREFILL_1_5S)
+                Log.d(
+                    GATE_TAG,
+                    "Abierto: $scorePercent% ≥ $thresholdPercent% (prefill=${prefill.size} muestras)"
+                )
+                if (prefill.isNotEmpty()) {
+                    feedVosk(prefill, prefill.size)
                 }
             }
         } finally {
             runCatching { recognizer.close() }
         }
         return ContinuousResult.STOP
+    }
+
+    private fun updatePartialUi(recognizer: Recognizer) {
+        val partial = parseTextField(recognizer.partialResult, "partial")
+        if (partial.isEmpty()) return
+        val display = if (partial == "unk") "[unk]" else partial
+        val nowUi = SystemClock.elapsedRealtime()
+        if (display != lastPartialUiText &&
+            (lastPartialUiMs == 0L || nowUi - lastPartialUiMs >= PARTIAL_UI_INTERVAL_MS)
+        ) {
+            lastPartialUiText = display
+            lastPartialUiMs = nowUi
+            VoiceStateStore.setLastPhrase(display)
+        }
+    }
+
+    private fun computeRms(samples: ShortArray, length: Int): Double {
+        val n = length.coerceAtMost(samples.size)
+        if (n <= 0) return 0.0
+        var sum = 0.0
+        for (i in 0 until n) {
+            val v = samples[i].toDouble()
+            sum += v * v
+        }
+        return kotlin.math.sqrt(sum / n)
     }
 
     /** Devuelve (palabra_de_activación, resto) si el texto empieza por una. */
@@ -1041,6 +1140,11 @@ class VoiceListenerService : Service() {
         private const val TAG = "VoiceListenerService"
         private const val LOG_TAG = "AsistVoz"
         private const val WAKE_LOG_TAG = "AsistVozWake"
+        private const val GATE_TAG = "AsistVozGate"
+        private const val GATE_EVAL_INTERVAL_MS = 400L
+        private const val GATE_EVAL_END_MIN_MS = 200L
+        private const val GATE_GRACE_MS = 2000L
+        private const val GATE_RMS_THRESHOLD = 250.0
         private const val CHANNEL_ID = "asistvoz_listening"
         private const val NOTIFICATION_ID = 4101
         private const val SAMPLE_RATE = AudioKeywordMatcher.SAMPLE_RATE

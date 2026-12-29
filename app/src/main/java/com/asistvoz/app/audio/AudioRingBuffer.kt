@@ -52,5 +52,6 @@ class AudioRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
     companion object {
         const val DEFAULT_CAPACITY = 40_000 // 2,5 s a 16 kHz
         const val TWO_SECONDS = 32_000 // 2,0 s a 16 kHz
+        const val PREFILL_1_5S = 24_000 // 1,5 s a 16 kHz
     }
 }
