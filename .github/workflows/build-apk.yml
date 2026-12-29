@@ -1,9 +1,9 @@
-name: Build AsistVoz APK
+name: Build AsistVoz Universal APK
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [universal]
+    tags: ["universal-v*"]
   workflow_dispatch:
 
 permissions:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build and publish AsistVoz
+    name: Build and publish AsistVoz Universal
     runs-on: ubuntu-latest
 
     steps:
@@ -62,20 +62,15 @@ jobs:
         id: version
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]]; then
-            VERSION_NAME="${GITHUB_REF_NAME#v}"
-          else
-            VERSION_NAME="$(sed -n 's/^appVersionName=//p' gradle.properties | tr -d '\r')"
-          fi
-          if [[ ! "$VERSION_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Versión no semántica: '$VERSION_NAME'. Usa el formato 1.0.0."
+          VERSION_NAME="$(sed -n 's/^appVersionName=//p' gradle.properties | tr -d '\r')"
+          VERSION_CODE="$(sed -n 's/^appVersionCode=//p' gradle.properties | tr -d '\r')"
+          if [[ -z "$VERSION_NAME" || ! "$VERSION_CODE" =~ ^[0-9]+$ ]]; then
+            echo "::error::Versión universal inválida: '$VERSION_NAME' / '$VERSION_CODE'."
             exit 1
           fi
-          IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION_NAME"
-          VERSION_CODE=$(( 10#$MAJOR * 1000000 + 10#$MINOR * 1000 + 10#$PATCH ))
           echo "name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
           echo "code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "AsistVoz v$VERSION_NAME (versionCode=$VERSION_CODE)"
+          echo "AsistVoz Universal v$VERSION_NAME (versionCode=$VERSION_CODE)"
 
       - name: Restore fixed signing keystore
         env:
@@ -116,23 +111,34 @@ jobs:
           unzip -l "$APK" | grep -q 'assets/model-es/am/final.mdl'
           unzip -l "$APK" | grep -q 'assets/speaker/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx'
           unzip -l "$APK" | grep -q 'lib/arm64-v8a/libsherpa-onnx-jni.so'
-          cp "$APK" AsistVoz.apk
-          ls -lh AsistVoz.apk
+          AAPT2="$(find "${ANDROID_SDK_ROOT}/build-tools" -type f -name aapt2 | sort -V | tail -n 1)"
+          "$AAPT2" dump badging "$APK" | grep -q "package: name='com.asistvoz.universal'"
+          "$AAPT2" dump badging "$APK" | grep -E "^(package:|launchable-activity:)" || true
+          cp "$APK" AsistVoz-Universal.apk
+          ls -lh AsistVoz-Universal.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AsistVoz-APK
-          path: AsistVoz.apk
+          name: AsistVoz-Universal-APK
+          path: AsistVoz-Universal.apk
           if-no-files-found: error
           retention-days: 30
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/universal-v')
         uses: softprops/action-gh-release@v2
         with:
-          name: AsistVoz ${{ github.ref_name }}
+          name: AsistVoz Universal ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
-          files: AsistVoz.apk
-          generate_release_notes: true
+          files: AsistVoz-Universal.apk
           fail_on_unmatched_files: true
+          body: |
+            **AsistVoz Universal 1.0.0 (versionCode 1000000)** — app independiente y universal basada en AsistVoz v1.0.35.
+
+            **Nota de seguridad:** AsistVoz Universal es una app personal de código abierto, firmada para actualizaciones directas mediante APK; **no está publicada en Google Play**. Descarga el APK solo desde este repositorio oficial.
+
+            - `applicationId = com.asistvoz.universal`: se instala al lado de la app personal sin sobrescribirla ni tocar sus releases.
+            - Actualizador automático desactivado en esta variante para no instalar encima las versiones personales v1.0.x.
+            - Dos túneles Sherpa-ONNX + Vosk, palabra de activación configurable, código de país para WhatsApp, onboarding inicial y selector de color neón con icono dinámico.
+            - APK firmado para `arm64-v8a` (Android 8.0+).

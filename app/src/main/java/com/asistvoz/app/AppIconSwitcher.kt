@@ -13,13 +13,15 @@ import com.asistvoz.app.ui.theme.ThemeColorRepository
  */
 object AppIconSwitcher {
 
-    private const val PACKAGE = "com.asistvoz.app"
-    const val ALIAS_GREEN = "$PACKAGE.MainActivityGreen"
-    const val ALIAS_CYAN = "$PACKAGE.MainActivityCyan"
-    const val ALIAS_PURPLE = "$PACKAGE.MainActivityPurple"
-    const val ALIAS_PINK = "$PACKAGE.MainActivityPink"
-    const val ALIAS_RED = "$PACKAGE.MainActivityRed"
-    const val ALIAS_AMBER = "$PACKAGE.MainActivityAmber"
+    // Los alias se resuelven contra el namespace (com.asistvoz.app), mientras
+    // que el paquete instalado es applicationId (com.asistvoz.universal).
+    private const val ALIAS_NAMESPACE = "com.asistvoz.app"
+    const val ALIAS_GREEN = "$ALIAS_NAMESPACE.MainActivityGreen"
+    const val ALIAS_CYAN = "$ALIAS_NAMESPACE.MainActivityCyan"
+    const val ALIAS_PURPLE = "$ALIAS_NAMESPACE.MainActivityPurple"
+    const val ALIAS_PINK = "$ALIAS_NAMESPACE.MainActivityPink"
+    const val ALIAS_RED = "$ALIAS_NAMESPACE.MainActivityRed"
+    const val ALIAS_AMBER = "$ALIAS_NAMESPACE.MainActivityAmber"
 
     val ALL_ALIASES: List<String> = listOf(
         ALIAS_GREEN,
@@ -45,27 +47,42 @@ object AppIconSwitcher {
         return bestAlias
     }
 
+    /**
+     * ComponentName del alias. En la variante universal el namespace
+     * (com.asistvoz.app) y el applicationId (com.asistvoz.universal) difieren,
+     * así que se prueban ambos nombres de clase y PackageManager acepta el que
+     * existe realmente en el manifiesto fusionado.
+     */
+    private fun componentCandidates(packageName: String, alias: String): List<ComponentName> {
+        val suffix = alias.substringAfterLast('.')
+        val classNames = linkedSetOf(alias, "$packageName.$suffix")
+        return classNames.map { ComponentName(packageName, it) }
+    }
+
+    private fun setEnabled(
+        pm: PackageManager,
+        packageName: String,
+        alias: String,
+        state: Int
+    ) {
+        for (component in componentCandidates(packageName, alias)) {
+            val result = runCatching {
+                pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+            }
+            if (result.isSuccess) return
+        }
+    }
+
     fun applyAlias(context: Context, alias: String) {
         val appContext = context.applicationContext
         val pm = appContext.packageManager
+        val packageName = appContext.packageName
         val target = alias.takeIf { it in ALL_ALIASES } ?: ALIAS_GREEN
         // Activamos primero el destino para no dejar el launcher sin icono.
-        runCatching {
-            pm.setComponentEnabledSetting(
-                ComponentName(PACKAGE, target),
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                PackageManager.DONT_KILL_APP
-            )
-        }
+        setEnabled(pm, packageName, target, PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
         for (candidate in ALL_ALIASES) {
             if (candidate == target) continue
-            runCatching {
-                pm.setComponentEnabledSetting(
-                    ComponentName(PACKAGE, candidate),
-                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                    PackageManager.DONT_KILL_APP
-                )
-            }
+            setEnabled(pm, packageName, candidate, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         }
     }
 }

@@ -29,9 +29,11 @@ import com.asistvoz.app.overlay.FloatingButtonService
 import com.asistvoz.app.data.BackupData
 import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
+import com.asistvoz.app.data.CountryCodeRepository
 import com.asistvoz.app.data.GrammarRevision
 import com.asistvoz.app.data.ImportMode
 import com.asistvoz.app.data.KeywordTemplateRepository
+import com.asistvoz.app.data.OnboardingRepository
 import com.asistvoz.app.data.RecognitionModeRepository
 import com.asistvoz.app.data.SlangDictionaryRepository
 import com.asistvoz.app.data.SlangEntry
@@ -206,6 +208,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _ignoreMultimedia = MutableStateFlow(true)
     val ignoreMultimedia: StateFlow<Boolean> = _ignoreMultimedia.asStateFlow()
 
+    // ---------- Universal: onboarding y código de país ----------
+    private val _onboardingVisible = MutableStateFlow(false)
+    val onboardingVisible: StateFlow<Boolean> = _onboardingVisible.asStateFlow()
+
+    private val _countryCode = MutableStateFlow(CountryCodeRepository.DEFAULT_COUNTRY_CODE)
+    val countryCode: StateFlow<String> = _countryCode.asStateFlow()
+
     // ---------- Palabra de activación v1.0.31 (asistente / compu) ----------
     private val _activationEnabled = MutableStateFlow(true)
     val activationEnabled: StateFlow<Boolean> = _activationEnabled.asStateFlow()
@@ -276,6 +285,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val slangEntries: List<SlangEntry>,
         val freeMode: Boolean,
         val ignoreMultimedia: Boolean,
+        val countryCode: String,
         val activationEnabled: Boolean,
         val activationWords: String,
         val keywordTemplateCount: Int,
@@ -298,10 +308,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        _onboardingVisible.value = !OnboardingRepository.isCompleted(app)
         refreshBatteryOptimization()
         refreshAccessibilityStatus()
         prepareModel()
-        // Comprobación silenciosa al abrir la app.
+        // La versión universal no consulta los releases personales v1.0.x.
         checkForUpdates(manual = false)
         loadBootstrapState()
     }
@@ -320,6 +331,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     slangEntries = SlangDictionaryRepository.loadEntries(app),
                     freeMode = false,
                     ignoreMultimedia = RecognitionModeRepository.isIgnoreMultimedia(app),
+                    countryCode = CountryCodeRepository.get(app),
                     activationEnabled = RecognitionModeRepository.isActivationEnabled(app),
                     activationWords = RecognitionModeRepository.activationWords(app)
                         .joinToString(", "),
@@ -339,6 +351,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _slangEntries.value = loaded.slangEntries
             _freeMode.value = false
             _ignoreMultimedia.value = loaded.ignoreMultimedia
+            _countryCode.value = loaded.countryCode
             _activationEnabled.value = loaded.activationEnabled
             _activationWords.value = loaded.activationWords
             _keywordTemplateCount.value = loaded.keywordTemplateCount
@@ -362,6 +375,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showMessage(text: String) {
         _messages.tryEmit(text)
+    }
+
+    // ======================= Onboarding / código de país =======================
+
+    fun completeOnboarding() {
+        OnboardingRepository.markCompleted(app)
+        _onboardingVisible.value = false
+    }
+
+    fun openOnboarding() {
+        _onboardingVisible.value = true
+    }
+
+    fun setCountryCode(raw: String) {
+        val code = CountryCodeRepository.set(app, raw)
+        _countryCode.value = code
+        showMessage("Código de país guardado: +$code")
     }
 
     private fun showToast(text: String) {

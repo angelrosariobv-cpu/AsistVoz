@@ -50,79 +50,16 @@ object AppUpdater {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
 
+    const val UPDATE_DISABLED_MESSAGE =
+        "Las actualizaciones automáticas están desactivadas en AsistVoz Universal " +
+            "para no instalar encima las versiones personales v1.0.x."
+
     suspend fun checkForUpdate(currentVersion: String = BuildConfig.VERSION_NAME): UpdateCheckResult =
         withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                connection = openConnection(LATEST_RELEASE_URL, "application/vnd.github+json", followRedirects = true)
-                val code = connection.responseCode
-                if (code == 404) {
-                    return@withContext UpdateCheckResult.Failure(
-                        "Todavía no hay ningún release publicado en GitHub."
-                    )
-                }
-                if (code == 403 || code == 429) {
-                    return@withContext UpdateCheckResult.Failure(
-                        "GitHub limitó temporalmente las consultas. Inténtalo de nuevo en unos minutos."
-                    )
-                }
-                if (code !in 200..299) {
-                    return@withContext UpdateCheckResult.Failure(
-                        "GitHub respondió con el código HTTP $code."
-                    )
-                }
-
-                val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(body)
-                val tagName = json.optString("tag_name").trim()
-                if (tagName.isBlank()) {
-                    return@withContext UpdateCheckResult.Failure("El último release no tiene etiqueta de versión.")
-                }
-                val remoteVersion = tagName.removePrefix("v").removePrefix("V")
-
-                if (!VersionUtils.isNewer(remoteVersion, currentVersion)) {
-                    return@withContext UpdateCheckResult.UpToDate
-                }
-
-                val assets = json.optJSONArray("assets") ?: JSONArray()
-                var chosen: JSONObject? = null
-                for (i in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(i) ?: continue
-                    val name = asset.optString("name")
-                    if (!name.endsWith(".apk", ignoreCase = true)) continue
-                    if (chosen == null || name.equals("AsistVoz.apk", ignoreCase = true)) {
-                        chosen = asset
-                    }
-                }
-                val apk = chosen ?: return@withContext UpdateCheckResult.Failure(
-                    "El release $tagName no incluye ningún APK adjunto."
-                )
-                val apkUrl = apk.optString("browser_download_url")
-                    .ifBlank { apk.optString("url") }
-                if (apkUrl.isBlank()) {
-                    return@withContext UpdateCheckResult.Failure("El APK del release no tiene URL de descarga.")
-                }
-
-                UpdateCheckResult.Available(
-                    UpdateInfo(
-                        version = remoteVersion,
-                        tagName = tagName,
-                        releaseName = json.optString("name").ifBlank { "AsistVoz $tagName" },
-                        notes = json.optString("body", "").trim(),
-                        apkUrl = apkUrl,
-                        apkName = apk.optString("name").ifBlank { "AsistVoz.apk" },
-                        apkSize = apk.optLong("size", 0L).takeIf { it > 0L }
-                    )
-                )
-            } catch (e: IOException) {
-                UpdateCheckResult.Failure("No se pudo conectar con GitHub. Comprueba tu conexión.")
-            } catch (e: JSONException) {
-                UpdateCheckResult.Failure("La respuesta de GitHub no tiene el formato esperado.")
-            } catch (e: Exception) {
-                UpdateCheckResult.Failure("No se pudo comprobar si hay actualizaciones.")
-            } finally {
-                connection?.disconnect()
-            }
+            // Variante universal independiente: nunca consulta ni descarga los
+            // releases de la app personal. Las actualizaciones se instalan
+            // manualmente desde el release universal.
+            UpdateCheckResult.Failure(UPDATE_DISABLED_MESSAGE)
         }
 
     /**

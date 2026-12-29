@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
 import com.asistvoz.app.data.ActionType
+import com.asistvoz.app.data.CountryCodeRepository
 import com.asistvoz.app.data.MacroStep
 import com.asistvoz.app.data.ScreenPoint
 import com.asistvoz.app.data.TimerValue
@@ -425,17 +426,18 @@ class CommandExecutor(context: Context) {
     }
 
     /**
-     * Si el número ya incluye el código de país de Panamá (507) o supera los
-     * 8 dígitos (se asume que ya trae otro código de país), se conserva tal
-     * cual. Si es un número local de 8 dígitos o menos, se le antepone 507.
+     * Antepone el código de país configurado por el usuario (Ajustes u
+     * onboarding) cuando el número parece local. Si ya empieza por ese código
+     * o supera los 10 dígitos (número internacional sin «+»), se conserva.
      */
     private fun buildWhatsAppPhone(rawDigits: String): String {
-        return if (rawDigits.startsWith(PANAMA_COUNTRY_CODE) ||
-            rawDigits.length > WHATSAPP_LOCAL_DIGITS
+        val countryCode = CountryCodeRepository.get(appContext)
+        return if (rawDigits.startsWith(countryCode) ||
+            rawDigits.length > WHATSAPP_MAX_LOCAL_DIGITS
         ) {
             rawDigits
         } else {
-            "$PANAMA_COUNTRY_CODE$rawDigits"
+            "$countryCode$rawDigits"
         }
     }
 
@@ -992,8 +994,7 @@ class CommandExecutor(context: Context) {
 
     companion object {
         private const val WHATSAPP_PACKAGE = "com.whatsapp"
-        private const val PANAMA_COUNTRY_CODE = "507"
-        private const val WHATSAPP_LOCAL_DIGITS = 8
+        private const val WHATSAPP_MAX_LOCAL_DIGITS = 10
         private const val WHATSAPP_OPEN_DELAY_MS = 1000L
         private const val WHATSAPP_RESULTS_DELAY_MS = 700L
         private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")

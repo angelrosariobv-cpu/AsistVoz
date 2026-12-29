@@ -79,6 +79,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +110,7 @@ import com.asistvoz.app.audio.ListenerStatus
 import com.asistvoz.app.audio.VoiceKeyCalibrator
 import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.BackupRepository
+import com.asistvoz.app.data.CountryCodeRepository
 import com.asistvoz.app.data.GrammarStats
 import com.asistvoz.app.data.ImportMode
 import com.asistvoz.app.data.SlangEntry
@@ -148,6 +150,11 @@ private data class ListeningVisual(
 
 @Composable
 fun MainScreen(viewModel: MainViewModel) {
+    val onboardingVisible by viewModel.onboardingVisible.collectAsStateWithLifecycle()
+    if (onboardingVisible) {
+        OnboardingScreen(viewModel = viewModel)
+        return
+    }
     val context = LocalContext.current
     val voice by viewModel.voiceState.collectAsStateWithLifecycle()
     val model by viewModel.modelState.collectAsStateWithLifecycle()
@@ -179,6 +186,7 @@ fun MainScreen(viewModel: MainViewModel) {
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val accentHex by ThemeColorRepository.accentHex.collectAsStateWithLifecycle()
+    val countryCode by viewModel.countryCode.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var section by remember { mutableStateOf(MainSection.COMMANDS) }
@@ -467,7 +475,8 @@ fun MainScreen(viewModel: MainViewModel) {
                         onImportBackup = {
                             importBackupLauncher.launch(arrayOf("application/json"))
                         },
-                        onOpenColor = { showColorDialog = true }
+                        onOpenColor = { showColorDialog = true },
+                        onOpenOnboarding = { viewModel.openOnboarding() }
                     )
                 }
 
@@ -526,7 +535,8 @@ fun MainScreen(viewModel: MainViewModel) {
                     onImportBackup = {
                         importBackupLauncher.launch(arrayOf("application/json"))
                     },
-                    onOpenColor = { showColorDialog = true }
+                    onOpenColor = { showColorDialog = true },
+                    onOpenOnboarding = { viewModel.openOnboarding() }
                 )
             }
 
@@ -612,6 +622,13 @@ fun MainScreen(viewModel: MainViewModel) {
                         activationWords = activationWords,
                         onToggleActivation = { viewModel.setActivationEnabled(it) },
                         onSaveActivationWords = { viewModel.setActivationWords(it) }
+                    )
+                }
+
+                item {
+                    CountryCodeCard(
+                        countryCode = countryCode,
+                        onSave = { viewModel.setCountryCode(it) }
                     )
                 }
 
@@ -996,7 +1013,8 @@ private fun Header(
     versionName: String,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onOpenColor: () -> Unit
+    onOpenColor: () -> Unit,
+    onOpenOnboarding: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
@@ -1059,6 +1077,13 @@ private fun Header(
                     onClick = {
                         menuExpanded = false
                         onImportBackup()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("Ver tutorial de bienvenida") },
+                    onClick = {
+                        menuExpanded = false
+                        onOpenOnboarding()
                     }
                 )
             }
@@ -1933,6 +1958,577 @@ private fun SherpaVoiceCalibrationDialog(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CountryCodeCard(
+    countryCode: String,
+    onSave: (String) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var draft by remember(countryCode) { mutableStateOf(countryCode) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(1.dp, colors.outlineVariant)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Text(
+                text = "Código de país (WhatsApp)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Se antepone a los números locales en Abrir contacto y Mensaje rápido " +
+                    "de WhatsApp. Actual: +$countryCode.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Código de país (ej. +507, +52, +34, +1, +57)") },
+                singleLine = true
+            )
+            Spacer(Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (option in CountryCodeRepository.COMMON_COUNTRIES) {
+                    val selected = option.code == countryCode
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                draft = option.code
+                                onSave(option.code)
+                            },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) colors.primary else colors.surfaceVariant,
+                        contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) colors.primary else colors.outlineVariant
+                        )
+                    ) {
+                        Text(
+                            text = "${option.name} +${option.code}",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { onSave(draft) },
+                enabled = draft.filter { it.isDigit() }.isNotEmpty() &&
+                    draft.filter { it.isDigit() } != countryCode,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Guardar código de país")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnboardingScreen(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var page by remember { mutableStateOf(0) }
+    var permissionRefresh by remember { mutableStateOf(0) }
+    var showVoiceDialog by remember { mutableStateOf(false) }
+
+    val countryCode by viewModel.countryCode.collectAsStateWithLifecycle()
+    val activationWords by viewModel.activationWords.collectAsStateWithLifecycle()
+    val ignoringBattery by viewModel.ignoringBatteryOptimizations.collectAsStateWithLifecycle()
+    val accessibilityEnabled by viewModel.accessibilityEnabled.collectAsStateWithLifecycle()
+    val hasSherpaEmbeddings by viewModel.hasSherpaEmbeddings.collectAsStateWithLifecycle()
+    val sherpaEmbeddingCount by viewModel.sherpaEmbeddingCount.collectAsStateWithLifecycle()
+    val sherpaVoiceCaptureState by viewModel.sherpaVoiceCaptureState
+        .collectAsStateWithLifecycle()
+
+    var countryDraft by remember(countryCode) { mutableStateOf(countryCode) }
+    var activationDraft by remember(activationWords) { mutableStateOf(activationWords) }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { permissionRefresh++ }
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { permissionRefresh++ }
+    val overlayLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { permissionRefresh++ }
+
+    val activity = context as? androidx.activity.ComponentActivity
+    DisposableEffect(activity) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                permissionRefresh++
+            }
+        }
+        activity?.lifecycle?.addObserver(observer)
+        onDispose { activity?.lifecycle?.removeObserver(observer) }
+    }
+
+    // Se lee permissionRefresh para recalcular permisos al volver de Ajustes.
+    val micGranted = (permissionRefresh >= 0) && ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+    val notifGranted = (permissionRefresh >= 0) && (
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    val overlayGranted = (permissionRefresh >= 0) && Settings.canDrawOverlays(context)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .padding(20.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "AsistVoz Universal",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.primary
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = "${page + 1} / 4",
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (i in 0 until 4) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (i <= page) colors.primary else colors.surfaceVariant)
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+        ) {
+            when (page) {
+                0 -> {
+                    Text(
+                        text = "Bienvenido a AsistVoz Universal",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Controla tu teléfono con tu voz, 100 % offline y sin anuncios. " +
+                            "Esta edición universal es independiente de AsistVoz personal: se instala " +
+                            "al lado con el paquete com.asistvoz.universal y no modifica tu app personal.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OnboardingBullet(
+                        title = "Dos túneles: Sherpa-ONNX + Vosk",
+                        detail = "Sherpa verifica tu voz sobre la frase completa antes de que el audio " +
+                            "llegue a Vosk; el ruido y las voces ajenas se descartan."
+                    )
+                    OnboardingBullet(
+                        title = "Temas neón",
+                        detail = "Elige verde, cian, morado, rosa, rojo, ámbar o un color personalizado. " +
+                            "El icono de la app cambia contigo."
+                    )
+                    OnboardingBullet(
+                        title = "Palabra de activación en español",
+                        detail = "Di «asistente» o «compu» antes del comando (configurable, por ejemplo «jarvis»). " +
+                            "También puedes usar la burbuja flotante o el Tile sin decir la palabra."
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceVariant,
+                        border = BorderStroke(1.dp, colors.outlineVariant)
+                    ) {
+                        Text(
+                            text = "AsistVoz Universal es una app personal de código abierto, firmada " +
+                                "para actualizaciones directas mediante APK; no está publicada en Google Play. " +
+                                "Las actualizaciones automáticas están desactivadas en esta variante universal.",
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                }
+
+                1 -> {
+                    Text(
+                        text = "Permisos esenciales",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Puedes concederlos ahora en este orden o más tarde desde la pantalla principal.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OnboardingPermissionRow(
+                        title = "1. Micrófono",
+                        detail = "Escucha «Jarvis + comando» sin internet.",
+                        granted = micGranted,
+                        actionLabel = "Permitir micrófono",
+                        onAction = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                    )
+                    OnboardingPermissionRow(
+                        title = "2. Notificaciones",
+                        detail = "Servicio en segundo plano y botón «Escuchar ahora».",
+                        granted = notifGranted,
+                        actionLabel = "Permitir notificaciones",
+                        onAction = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    )
+                    OnboardingPermissionRow(
+                        title = "3. Superposición",
+                        detail = "Burbuja flotante verde neón y mira para clic en pantalla (cero falsos positivos).",
+                        granted = overlayGranted,
+                        actionLabel = "Permitir superposición",
+                        onAction = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            runCatching { overlayLauncher.launch(intent) }
+                        }
+                    )
+                    OnboardingPermissionRow(
+                        title = "4. Optimización de batería",
+                        detail = "Evita que Android cierre la escucha en segundo plano.",
+                        granted = ignoringBattery,
+                        actionLabel = "Desactivar optimización",
+                        onAction = { viewModel.requestIgnoreBatteryOptimizations() }
+                    )
+                    OnboardingPermissionRow(
+                        title = "5. Accesibilidad",
+                        detail = "Bloquear pantalla, capturas, gestos, clic y buscar grupos de WhatsApp.",
+                        granted = accessibilityEnabled,
+                        actionLabel = "Abrir Accesibilidad",
+                        onAction = { viewModel.openAccessibilitySettings() }
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceVariant,
+                        border = BorderStroke(1.dp, colors.outlineVariant)
+                    ) {
+                        Text(
+                            text = "Fabricantes restrictivos (HyperOS / MIUI, Samsung, OPPO, Realme): " +
+                                "si instalas un APK fuera de Play Store, activa «Ajustes restringidos» " +
+                                "para AsistVoz Universal y desactiva la optimización de batería. " +
+                                "Así el micrófono y el servicio en segundo plano siguen activos.",
+                            modifier = Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
+                }
+
+                2 -> {
+                    Text(
+                        text = "País y palabra de activación",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Elige el código de país para los enlaces de WhatsApp y confirma la palabra " +
+                            "que dirás antes de cada comando.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = countryDraft,
+                        onValueChange = { countryDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Código de país (ej. +507, +52, +34, +1, +57)") },
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val normalizedCountry = CountryCodeRepository.normalize(countryDraft).orEmpty()
+                        for (option in CountryCodeRepository.COMMON_COUNTRIES) {
+                            val selected = option.code == normalizedCountry
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        countryDraft = option.code
+                                        viewModel.setCountryCode(option.code)
+                                    },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) colors.primary else colors.surfaceVariant,
+                                contentColor = if (selected) colors.onPrimary else colors.onSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) colors.primary else colors.outlineVariant
+                                )
+                            ) {
+                                Text(
+                                    text = "${option.name} +${option.code}",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Palabra de activación",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Vosk usa gramática restringida y exige esta palabra antes del comando " +
+                            "(ej. «asistente apaga» o «jarvis enciende»). Puedes escribir varias separadas " +
+                            "por coma; si usas jarvis se añaden automáticamente sus variantes fonéticas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = activationDraft,
+                        onValueChange = { activationDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Palabras de activación (separadas por coma)") },
+                        supportingText = { Text("Ej.: jarvis, asistente, compu") },
+                        singleLine = true
+                    )
+                }
+
+                else -> {
+                    Text(
+                        text = "Llave de voz (opcional)",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Con Sherpa-ONNX puedes hacer que la app solo responda a tu voz. " +
+                            "Se graban 6 tomas de 2.5 s con tonos variados para crear tu huella. " +
+                            "Si prefieres, omítelo por ahora y usa la burbuja flotante o el Tile " +
+                            "de Ajustes Rápidos, que no dependen de la voz.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = if (hasSherpaEmbeddings) {
+                            "Huella de voz lista en este dispositivo ($sherpaEmbeddingCount tomas)."
+                        } else {
+                            "Aún no has grabado tu voz. La Llave de voz está apagada por defecto."
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (hasSherpaEmbeddings) colors.primary else colors.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            showVoiceDialog = true
+                            viewModel.captureSherpaVoice()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Grabar mi voz (6 tomas de 2.5 s)")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.completeOnboarding() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Omitir por ahora")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Puedes grabarla más tarde desde la tarjeta «Llave de voz (Sherpa-ONNX)».",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (page > 0) {
+                TextButton(onClick = { page-- }) {
+                    Text("Atrás")
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = {
+                    if (page == 2) {
+                        viewModel.setCountryCode(countryDraft)
+                        viewModel.setActivationWords(activationDraft)
+                        page = 3
+                    } else if (page == 3) {
+                        viewModel.completeOnboarding()
+                    } else {
+                        page++
+                    }
+                },
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(if (page == 3) "Finalizar" else "Siguiente")
+            }
+        }
+    }
+
+    if (showVoiceDialog) {
+        SherpaVoiceCalibrationDialog(
+            state = sherpaVoiceCaptureState,
+            onRetry = { viewModel.captureSherpaVoice() },
+            onCancel = {
+                viewModel.cancelSherpaVoiceCapture()
+                showVoiceDialog = false
+            },
+            onClose = {
+                viewModel.resetSherpaVoiceCaptureState()
+                showVoiceDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun OnboardingBullet(title: String, detail: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(colors.primary)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun OnboardingPermissionRow(
+    title: String,
+    detail: String,
+    granted: Boolean,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(
+            1.dp,
+            if (granted) colors.primary.copy(alpha = 0.6f) else colors.outlineVariant
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = if (granted) "Concedido" else "Pendiente",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (granted) colors.primary else colors.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+            if (!granted) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Text(actionLabel)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun NeonColorDialog(
     currentHex: String,
@@ -2493,7 +3089,7 @@ private fun FooterCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "AsistVoz v$versionName · GitHub Releases",
+                        text = "AsistVoz Universal v$versionName · release independiente",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2526,7 +3122,7 @@ private fun FooterCard(
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "La app solo usa internet para comprobar si hay una versión nueva en GitHub. El reconocimiento de voz es 100 % offline y sin anuncios.",
+                text = "Versión universal: las actualizaciones automáticas están desactivadas para no instalar encima la app personal. El reconocimiento de voz es 100 % offline y sin anuncios.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3516,7 +4112,7 @@ private fun FloatingBubbleCard(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Burbuja verde neón arrastrable a los bordes: al tocarla silencia el audio temporalmente, limpia el búfer de Vosk y escucha 5 s. Si hay un bucle activo, lo detiene al instante.",
+                    text = "Opción recomendada de cero falsos positivos: burbuja verde neón arrastrable a los bordes. Al tocarla silencia el audio temporalmente, limpia el búfer de Vosk y dicta tu comando limpio en 5 s sin palabra de activación ni verificación de voz. Si hay un bucle activo, lo detiene al instante.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant
                 )

@@ -4,8 +4,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.35").get()
-val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000035").get().toInt()
+val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0.0-universal").get()
+val appVersionCode = providers.gradleProperty("appVersionCode").orElse("1000000").get().toInt()
 
 // Firma fija de uso personal. El almacén se restaura desde GitHub Secrets en CI
 // y también puede colocarse en keystore/asistvoz.keystore para compilar en local.
@@ -17,7 +17,8 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.asistvoz.app"
+        // Variante independiente: convive con la app personal com.asistvoz.app.
+        applicationId = "com.asistvoz.universal"
         minSdk = 26
         targetSdk = 34
         versionCode = appVersionCode
