@@ -176,6 +176,8 @@ fun MainScreen(viewModel: MainViewModel) {
     val sherpaEmbeddingCount by viewModel.sherpaEmbeddingCount.collectAsStateWithLifecycle()
     val sherpaVoiceCaptureState by viewModel.sherpaVoiceCaptureState
         .collectAsStateWithLifecycle()
+    val sherpaAudioImportState by viewModel.sherpaAudioImportState
+        .collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val accentHex by ThemeColorRepository.accentHex.collectAsStateWithLifecycle()
@@ -193,6 +195,9 @@ fun MainScreen(viewModel: MainViewModel) {
     var showKeywordTemplateDialog by remember { mutableStateOf(false) }
     var showSherpaVoiceDialog by remember { mutableStateOf(false) }
     var showColorDialog by remember { mutableStateOf(false) }
+    var pendingAudioImportUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var showAudioImportModeDialog by remember { mutableStateOf(false) }
+    var showAudioImportDialog by remember { mutableStateOf(false) }
 
     // --- Lanzadores de permisos y ajustes ---
 
@@ -235,6 +240,15 @@ fun MainScreen(viewModel: MainViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) viewModel.prepareImportBackup(uri)
+    }
+
+    val audioImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pendingAudioImportUris = uris
+            showAudioImportModeDialog = true
+        }
     }
 
     // Permiso «Mostrar sobre otras aplicaciones» para la burbuja flotante.
@@ -632,6 +646,9 @@ fun MainScreen(viewModel: MainViewModel) {
                             showSherpaVoiceDialog = true
                             viewModel.captureSherpaExtraTake()
                         },
+                        onImportAudio = {
+                            audioImportLauncher.launch(arrayOf("audio/*", "application/ogg"))
+                        },
                         onClear = { viewModel.clearSherpaVoiceKey() }
                     )
                 }
@@ -922,6 +939,39 @@ fun MainScreen(viewModel: MainViewModel) {
             onClose = {
                 viewModel.resetSherpaVoiceCaptureState()
                 showSherpaVoiceDialog = false
+            }
+        )
+    }
+
+    if (showAudioImportModeDialog && pendingAudioImportUris.isNotEmpty()) {
+        SherpaAudioImportModeDialog(
+            fileCount = pendingAudioImportUris.size,
+            onDismiss = {
+                showAudioImportModeDialog = false
+                pendingAudioImportUris = emptyList()
+            },
+            onConfirm = { replace ->
+                val uris = pendingAudioImportUris
+                showAudioImportModeDialog = false
+                pendingAudioImportUris = emptyList()
+                if (uris.isNotEmpty()) {
+                    showAudioImportDialog = true
+                    viewModel.importSherpaVoiceAudios(uris, replace)
+                }
+            }
+        )
+    }
+
+    if (showAudioImportDialog) {
+        SherpaAudioImportDialog(
+            state = sherpaAudioImportState,
+            onCancel = {
+                viewModel.cancelSherpaAudioImport()
+                showAudioImportDialog = false
+            },
+            onClose = {
+                viewModel.resetSherpaAudioImportState()
+                showAudioImportDialog = false
             }
         )
     }
@@ -1634,6 +1684,7 @@ private fun SherpaVoiceKeyCard(
     onThresholdChange: (Float) -> Unit,
     onCapture: () -> Unit,
     onCaptureExtra: () -> Unit,
+    onImportAudio: () -> Unit,
     onClear: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1688,10 +1739,10 @@ private fun SherpaVoiceKeyCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (hasEmbeddings) {
-                            "Huella lista: $embeddingCount tomas normalizadas guardadas " +
-                                "(individuales + centroide)."
+                            "Huella lista: $embeddingCount segmentos/tomas normalizadas guardadas " +
+                                "(hasta 20 embeddings + centroide maestro)."
                         } else {
-                            "Sin huella: graba tu voz para poder activarlo."
+                            "Sin huella: graba tu voz o importa audios para poder activarlo."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (hasEmbeddings) colors.primary else colors.onSurfaceVariant
@@ -1732,6 +1783,25 @@ private fun SherpaVoiceKeyCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onImportAudio,
+                enabled = !isRecording,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary)
+            ) {
+                Text("Importar audios de voz (MP3 / WhatsApp)")
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Usa 5–8 audios MP3/OGG de 20 s a 2 min (solo tu voz clara). " +
+                    "Máx. 10 segmentos por archivo / 60 en total. Con perfil importado se sugiere " +
+                    "umbral 55–70% (tu valor actual no se sobrescribe).",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
             Spacer(Modifier.height(6.dp))
             OutlinedButton(
                 onClick = onClear,
@@ -1762,6 +1832,346 @@ private fun SherpaVoiceKeyCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun SherpaAudioImportModeDialog(
+    fileCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Boolean) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var replace by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Importar audios de voz") },
+        text = {
+            Column {
+                Text(
+                    text = "Archivos seleccionados: $fileCount. Se decodificarán de forma nativa a PCM " +
+                        "16 kHz mono y se extraerán hasta 10 segmentos válidos por archivo (máx. 60 en total).",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Usa 5–8 audios MP3/OGG de 20 s a 2 min (solo tu voz clara). " +
+                        "Máx. 10 segmentos por archivo / 60 en total.",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "¿Cómo quieres aplicar el perfil importado?",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant
+                )
+                Spacer(Modifier.height(6.dp))
+                ImportModeOption(
+                    title = "Reemplazar huella actual",
+                    detail = "Sustituye la huella actual por el perfil maestro importado " +
+                        "(opción por defecto para un paquete nuevo).",
+                    selected = replace,
+                    onClick = { replace = true }
+                )
+                ImportModeOption(
+                    title = "Sumar a la huella actual",
+                    detail = "Conserva la huella actual y añade los nuevos segmentos " +
+                        "(hasta 60 en total).",
+                    selected = !replace,
+                    onClick = { replace = false }
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Umbral recomendado con perfil importado: 55–70%. " +
+                        "No se sobrescribe si ya lo ajustaste manualmente.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(replace) },
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text(if (replace) "Reemplazar e importar" else "Sumar e importar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+private fun ImportModeOption(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceVariant,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) colors.primary else colors.outlineVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = if (selected) colors.primary else colors.outlineVariant
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SherpaAudioImportDialog(
+    state: SherpaAudioImportState,
+    onCancel: () -> Unit,
+    onClose: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val processing = state is SherpaAudioImportState.Processing
+    Dialog(
+        onDismissRequest = { if (!processing) onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(28.dp),
+                color = colors.surface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp)
+                ) {
+                    Text(
+                        text = when (state) {
+                            is SherpaAudioImportState.Success -> "Perfil de voz actualizado"
+                            is SherpaAudioImportState.Error -> "No se pudo importar"
+                            else -> "Importar audios de voz"
+                        },
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    when (state) {
+                        is SherpaAudioImportState.Processing -> {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(28.dp),
+                                    color = colors.primary,
+                                    strokeWidth = 3.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val progressText = if (state.fileIndex <= 0) {
+                                        "Preparando…"
+                                    } else {
+                                        "Procesando archivo ${state.fileIndex}/${state.totalFiles} — " +
+                                            "${state.validSegments} segmentos válidos..."
+                                    }
+                                    Text(
+                                        text = progressText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (state.fileName.isNotBlank()) {
+                                        Text(
+                                            text = state.fileName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            val ratio = if (state.totalFiles > 0) {
+                                state.fileIndex.toFloat() / state.totalFiles.toFloat()
+                            } else {
+                                0f
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(colors.surfaceVariant)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(ratio.coerceIn(0f, 1f))
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(colors.primary)
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Decodificando con MediaExtractor/MediaCodec en segundo plano " +
+                                    "(Dispatchers.Default).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                OutlinedButton(
+                                    onClick = onCancel,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cancelar")
+                                }
+                            }
+                        }
+
+                        is SherpaAudioImportState.Success -> {
+                            Text(
+                                text = "${state.addedSegments} segmentos nuevos procesados de " +
+                                    "${state.filesProcessed} archivo(s). Total del perfil: " +
+                                    "${state.profileSegments} segmentos.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Modo: " + if (state.replaced) {
+                                    "Reemplazar huella actual"
+                                } else {
+                                    "Sumado a la huella actual"
+                                } + ".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                            if (state.failedFiles.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "Archivos omitidos (${state.failedFiles.size}):",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.error
+                                )
+                                state.failedFiles.forEach { failed ->
+                                    Text(
+                                        text = "• $failed",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.error
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = "Todos los archivos seleccionados se procesaron correctamente.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.primary
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = "Umbral sugerido para perfil importado: 55–70% " +
+                                    "(actual: ${state.thresholdPercent}%, no se modificó).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(
+                                    onClick = onClose,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cerrar")
+                                }
+                            }
+                        }
+
+                        is SherpaAudioImportState.Error -> {
+                            Text(
+                                text = state.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.error
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(
+                                    onClick = onClose,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cerrar")
+                                }
+                            }
+                        }
+
+                        SherpaAudioImportState.Idle -> {
+                            Text(
+                                text = "Listo.",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(
+                                    onClick = onClose,
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Cerrar")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
