@@ -370,6 +370,16 @@ internal fun ActionValueInput(
                 )
             }
 
+            ActionType.WAKE_AND_OPEN_LOCKSCREEN -> {
+                Text(
+                    text = "Enciende la pantalla con un wake lock de 3 s y, si está bloqueada, " +
+                        "desliza hacia arriba mediante el servicio de accesibilidad para mostrar " +
+                        "la pantalla de PIN/patrón/huella. No introduce ni guarda contraseñas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             ActionType.MACRO -> {
                 Text(
                     text = "Una secuencia no puede contener otra secuencia.",

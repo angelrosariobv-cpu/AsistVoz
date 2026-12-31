@@ -76,6 +76,7 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
     ActionType.ALARMA -> ActionCategory.TIEMPO
 
     ActionType.ENCENDER_PANTALLA,
+    ActionType.WAKE_AND_OPEN_LOCKSCREEN,
     ActionType.BLOQUEAR_PANTALLA,
     ActionType.MENU_APAGADO,
     ActionType.CAPTURA_PANTALLA,
@@ -100,6 +101,7 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.REPRODUCIR_AUDIO -> "Reproducir un audio"
     ActionType.BUSCAR_MUSICA -> "Buscar música"
     ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
+    ActionType.WAKE_AND_OPEN_LOCKSCREEN -> "Encender y mostrar desbloqueo"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -133,6 +135,8 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.REPRODUCIR_AUDIO -> "Reproduce un MP3 o WAV de tu teléfono"
     ActionType.BUSCAR_MUSICA -> "Busca y reproduce una canción o playlist"
     ActionType.ENCENDER_PANTALLA -> "Despierta la pantalla con un wake lock temporal de 3 s"
+    ActionType.WAKE_AND_OPEN_LOCKSCREEN ->
+        "Enciende la pantalla y desliza el bloqueo hacia arriba sin teclear PIN (requiere accesibilidad)"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquea la pantalla (requiere accesibilidad)"
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
     ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
@@ -166,6 +170,7 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.REPRODUCIR_AUDIO -> Icons.Default.MusicNote
     ActionType.BUSCAR_MUSICA -> Icons.Default.Search
     ActionType.ENCENDER_PANTALLA -> Icons.Default.WbSunny
+    ActionType.WAKE_AND_OPEN_LOCKSCREEN -> Icons.Default.WbSunny
     ActionType.BLOQUEAR_PANTALLA -> Icons.Default.Lock
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
     ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
@@ -289,6 +294,7 @@ internal fun actionStepSummary(
     ActionType.MUSICA_PLAY_PAUSA -> "Reproducir / pausar música"
     ActionType.MUSICA_SIGUIENTE -> "Siguiente canción"
     ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
+    ActionType.WAKE_AND_OPEN_LOCKSCREEN -> "Encender y mostrar desbloqueo"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -305,6 +311,7 @@ internal fun actionValueSummary(
         ActionType.LINTERNA_ON,
         ActionType.LINTERNA_OFF,
         ActionType.ENCENDER_PANTALLA,
+        ActionType.WAKE_AND_OPEN_LOCKSCREEN,
         ActionType.BLOQUEAR_PANTALLA,
         ActionType.MENU_APAGADO,
         ActionType.CAPTURA_PANTALLA,

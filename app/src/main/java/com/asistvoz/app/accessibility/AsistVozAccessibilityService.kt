@@ -301,6 +301,33 @@ class AsistVozAccessibilityService : AccessibilityService() {
         }
 
         /**
+         * Deslizamiento suave de abajo hacia arriba (80 % -> 25 % de la altura,
+         * 250 ms) para descartar el reloj y dejar lista la pantalla de
+         * PIN/patrón/huella tras encender el display.
+         */
+        fun performUnlockSwipeIfConnected(): Boolean {
+            val service = instance ?: return false
+            return runCatching {
+                val metrics = service.resources.displayMetrics
+                val width = metrics.widthPixels
+                val height = metrics.heightPixels
+                if (width <= 0 || height <= 0) return@runCatching false
+                val centerX = width / 2f
+                val startY = height * 0.80f
+                val endY = height * 0.25f
+                val path = Path().apply {
+                    moveTo(centerX, startY)
+                    lineTo(centerX, endY)
+                }
+                val stroke = GestureDescription.StrokeDescription(path, 0L, 250L)
+                val gesture = GestureDescription.Builder()
+                    .addStroke(stroke)
+                    .build()
+                service.dispatchGesture(gesture, null, null)
+            }.getOrDefault(false)
+        }
+
+        /**
          * Desliza el dedo verticalmente desde el 25 % hasta el 75 % de la
          * altura de la pantalla, en el centro horizontal, durante ~300 ms.
          */

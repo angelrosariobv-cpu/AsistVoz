@@ -140,6 +140,7 @@ fun CommandEditorDialog(
             ActionType.LINTERNA_ON,
             ActionType.LINTERNA_OFF,
             ActionType.ENCENDER_PANTALLA,
+            ActionType.WAKE_AND_OPEN_LOCKSCREEN,
             ActionType.BLOQUEAR_PANTALLA,
             ActionType.MENU_APAGADO,
             ActionType.MODO_SILENCIO,

@@ -2,6 +2,7 @@ package com.asistvoz.app.audio
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.SearchManager
 import android.content.Context
@@ -123,6 +124,7 @@ class CommandExecutor(context: Context) {
                 ActionType.TEMPORIZADOR -> startTimer(value)
                 ActionType.ALARMA -> setAlarm(value)
                 ActionType.ENCENDER_PANTALLA -> wakeScreen()
+                ActionType.WAKE_AND_OPEN_LOCKSCREEN -> wakeAndOpenLockscreen()
                 ActionType.BLOQUEAR_PANTALLA -> lockScreen()
                 ActionType.MENU_APAGADO -> openPowerMenu()
                 ActionType.CAPTURA_PANTALLA -> captureScreen()
@@ -729,6 +731,71 @@ class CommandExecutor(context: Context) {
         }
     }
 
+    /**
+     * Enciende el display con un wake lock temporal de 3 s. Si hay bloqueo de
+     * pantalla activo, espera ~450 ms (si la pantalla estaba apagada) y lanza
+     * un deslizamiento vertical de abajo hacia arriba mediante accesibilidad
+     * para mostrar la pantalla de PIN/patrón/huella. Nunca introduce ni
+     * almacena la contraseña del usuario.
+     */
+    private fun wakeAndOpenLockscreen(): String {
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return "Este dispositivo no tiene servicio de energía."
+        val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val screenOn = powerManager.isInteractive
+        val locked = keyguardManager?.isKeyguardLocked == true ||
+            keyguardManager?.isDeviceLocked == true
+
+        return try {
+            @Suppress("DEPRECATION")
+            val wakeLock = powerManager.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE,
+                "AsistVoz:WakeLock"
+            )
+            wakeLock.acquire(3000L)
+
+            if (!locked) {
+                return if (screenOn) "La pantalla ya está encendida." else "Encendiendo pantalla…"
+            }
+            if (!AsistVozAccessibilityService.isConnected()) {
+                val message = "Pantalla encendida. Activa el servicio de accesibilidad de " +
+                    "AsistVoz para deslizar el desbloqueo."
+                showToast(message)
+                return message
+            }
+            if (screenOn) {
+                // Pantalla ya encendida pero bloqueada: deslizar directamente.
+                if (AsistVozAccessibilityService.performUnlockSwipeIfConnected()) {
+                    "Mostrando pantalla de desbloqueo…"
+                } else {
+                    val message = "No se pudo deslizar la pantalla de desbloqueo. " +
+                        "Revisa Accesibilidad."
+                    showToast(message)
+                    message
+                }
+            } else {
+                // Dar tiempo a que el display encienda antes de deslizar.
+                mainHandler.postDelayed({
+                    if (AsistVozAccessibilityService.isConnected()) {
+                        AsistVozAccessibilityService.performUnlockSwipeIfConnected()
+                    }
+                }, WAKE_UNLOCK_SWIPE_DELAY_MS)
+                "Despertando pantalla y mostrando desbloqueo…"
+            }
+        } catch (e: SecurityException) {
+            val message = "No se pudo encender la pantalla: falta el permiso WAKE_LOCK."
+            showToast(message)
+            message
+        } catch (e: Exception) {
+            val message = "No se pudo encender la pantalla: " +
+                (e.message?.takeIf { it.isNotBlank() } ?: "error desconocido.")
+            showToast(message)
+            message
+        }
+    }
+
     private fun lockScreen(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             val message = "Bloquear pantalla requiere Android 9 o superior."
@@ -996,6 +1063,7 @@ class CommandExecutor(context: Context) {
         private const val WHATSAPP_LOCAL_DIGITS = 8
         private const val WHATSAPP_OPEN_DELAY_MS = 1000L
         private const val WHATSAPP_RESULTS_DELAY_MS = 700L
+        private const val WAKE_UNLOCK_SWIPE_DELAY_MS = 450L
         private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
     }
 }
