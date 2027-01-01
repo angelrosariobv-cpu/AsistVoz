@@ -174,6 +174,16 @@ class VoiceListenerService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_REFRESH_NOTIFICATION -> {
+                if (sessionActive) {
+                    runCatching {
+                        getSystemService(NotificationManager::class.java)
+                            ?.notify(NOTIFICATION_ID, buildNotification())
+                    }
+                }
+                return START_NOT_STICKY
+            }
+
             ACTION_RELOAD_GRAMMAR -> {
                 if (sessionActive) {
                     reloadRequested.set(true)
@@ -908,6 +918,8 @@ class VoiceListenerService : Service() {
         stopRequested.set(true)
         sessionActive = false
         isRunning = false
+        // Limpieza segura: no dejar la pantalla fija encendida al detener la escucha.
+        commandExecutor?.releaseKeepScreenOn()
         restoreMusicVolume()
         VoiceStateStore.setPushToTalkActive(false)
         priorityActive = false
@@ -931,6 +943,8 @@ class VoiceListenerService : Service() {
         releaseAudioEffects()
         reportStoppedIfNeeded()
         isRunning = false
+        // Limpieza segura del WakeLock de pantalla fija antes de soltar el executor.
+        commandExecutor?.releaseKeepScreenOn()
         // El CommandExecutor es compartido con el Panel/burbuja: no se libera
         // al destruir el servicio de escucha.
         commandExecutor = null
@@ -950,6 +964,7 @@ class VoiceListenerService : Service() {
         sessionActive = false
         stopRequested.set(true)
         isRunning = false
+        commandExecutor?.releaseKeepScreenOn()
         runCatching { audioRecord?.stop() }
         restoreMusicVolume()
         VoiceStateStore.setPushToTalkActive(false)
@@ -1146,7 +1161,7 @@ class VoiceListenerService : Service() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic_notification)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
@@ -1163,7 +1178,10 @@ class VoiceListenerService : Service() {
                 pushToTalkPendingIntent
             )
             .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
-            .build()
+        if (VoiceStateStore.isScreenKeptOn.value) {
+            builder.setSubText(getString(R.string.notification_screen_fixed))
+        }
+        return builder.build()
     }
 
     // ------------------------------------------------------- Ring buffer PCM
@@ -1237,12 +1255,23 @@ class VoiceListenerService : Service() {
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"
         const val ACTION_RELOAD_GRAMMAR = "com.asistvoz.app.action.RELOAD_GRAMMAR"
         const val ACTION_PUSH_TO_TALK = "com.asistvoz.app.action.PUSH_TO_TALK"
+        const val ACTION_REFRESH_NOTIFICATION = "com.asistvoz.app.action.REFRESH_NOTIFICATION"
 
         @Volatile
         private var isRunning = false
 
         /** True mientras el servicio está activo (cargando o escuchando). */
         fun isSessionRunning(): Boolean = isRunning
+
+        /** Refresca la notificación persistente si el servicio está activo. */
+        fun refreshNotificationIfRunning(context: Context) {
+            if (!isRunning) return
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, VoiceListenerService::class.java)
+                .setAction(ACTION_REFRESH_NOTIFICATION)
+            runCatching { appContext.startService(intent) }
+                .onFailure { Log.w(TAG, "No se pudo refrescar la notificación", it) }
+        }
 
         /**
          * Envía ACTION_RELOAD_GRAMMAR al servicio para que refresque el mapa y

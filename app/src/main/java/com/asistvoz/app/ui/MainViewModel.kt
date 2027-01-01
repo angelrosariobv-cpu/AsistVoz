@@ -27,6 +27,7 @@ import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
 import com.asistvoz.app.overlay.FloatingButtonService
+import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.BackupData
 import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
@@ -177,6 +178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Estado de escucha (compartido con el servicio) ----------
     val voiceState: StateFlow<VoiceState> = VoiceStateStore.state
+    val isScreenKeptOn: StateFlow<Boolean> = VoiceStateStore.isScreenKeptOn
 
     // ---------- Modelo de voz ----------
     private val _modelState = MutableStateFlow(ModelPrepState())
@@ -997,6 +999,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrElse { error ->
                 val detail = error.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
                 "No se pudo ejecutar el comando: $detail."
+            }
+            VoiceStateStore.setActionFeedback(feedback)
+            if (feedback.isNotBlank()) showToast(feedback)
+        }
+    }
+
+    /** Ejecuta una acción rápida sin comando (botones de control de pantalla del Panel). */
+    fun runQuickAction(action: ActionType) {
+        viewModelScope.launch {
+            val feedback = runCatching {
+                CommandDispatcher.executor(app).executeSingleAction(action.name, "")
+            }.getOrElse { error ->
+                val detail = error.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
+                "No se pudo ejecutar la acción: $detail."
             }
             VoiceStateStore.setActionFeedback(feedback)
             if (feedback.isNotBlank()) showToast(feedback)

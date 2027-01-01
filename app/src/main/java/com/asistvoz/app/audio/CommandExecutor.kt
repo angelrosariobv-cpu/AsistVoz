@@ -70,6 +70,10 @@ class CommandExecutor(context: Context) {
     private var repeatJob: Job? = null
     private var repeatGeneration = 0L
 
+    // WakeLock dedicado de KEEP_SCREEN_ON (máx. 30 min por seguridad).
+    private var keepScreenWakeLock: PowerManager.WakeLock? = null
+    private var keepScreenTimeoutRunnable: Runnable? = null
+
     fun execute(command: VoiceCommand): String {
         if (command.hasRepeat) {
             return startRepeating(command)
@@ -125,6 +129,8 @@ class CommandExecutor(context: Context) {
                 ActionType.ALARMA -> setAlarm(value)
                 ActionType.ENCENDER_PANTALLA -> wakeScreen()
                 ActionType.WAKE_AND_OPEN_LOCKSCREEN -> wakeAndOpenLockscreen()
+                ActionType.KEEP_SCREEN_ON -> keepScreenOn()
+                ActionType.ALLOW_SCREEN_OFF -> allowScreenOff()
                 ActionType.BLOQUEAR_PANTALLA -> lockScreen()
                 ActionType.MENU_APAGADO -> openPowerMenu()
                 ActionType.CAPTURA_PANTALLA -> captureScreen()
@@ -796,6 +802,80 @@ class CommandExecutor(context: Context) {
         }
     }
 
+    /**
+     * Mantiene la pantalla encendida con un WakeLock dedicado. Si ya estaba
+     * adquirido no lo duplica. Tiene un límite de seguridad de 30 minutos.
+     */
+    private fun keepScreenOn(): String {
+        val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return "Este dispositivo no tiene servicio de energía."
+        if (keepScreenWakeLock?.isHeld == true) {
+            return "La pantalla ya está fijada encendida."
+        }
+        return try {
+            val flags = if (powerManager.isInteractive) {
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE
+            } else {
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                    PowerManager.ON_AFTER_RELEASE
+            }
+            @Suppress("DEPRECATION")
+            val wakeLock = powerManager.newWakeLock(flags, "AsistVoz:KeepScreenOn")
+            wakeLock.setReferenceCounted(false)
+            wakeLock.acquire(KEEP_SCREEN_ON_TIMEOUT_MS)
+            keepScreenWakeLock = wakeLock
+
+            keepScreenTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val timeoutRunnable = Runnable {
+                if (keepScreenWakeLock === wakeLock) {
+                    keepScreenWakeLock = null
+                    keepScreenTimeoutRunnable = null
+                    updateScreenKeptOnState(false)
+                }
+            }
+            keepScreenTimeoutRunnable = timeoutRunnable
+            mainHandler.postDelayed(timeoutRunnable, KEEP_SCREEN_ON_TIMEOUT_MS)
+            updateScreenKeptOnState(true)
+            "Pantalla fija: se mantendrá encendida (máx. 30 min)."
+        } catch (e: SecurityException) {
+            val message = "No se pudo fijar la pantalla: falta el permiso WAKE_LOCK."
+            showToast(message)
+            message
+        } catch (e: Exception) {
+            val message = "No se pudo fijar la pantalla: " +
+                (e.message?.takeIf { it.isNotBlank() } ?: "error desconocido.")
+            showToast(message)
+            message
+        }
+    }
+
+    /** Libera el WakeLock de pantalla fija y restaura la suspensión normal. */
+    private fun allowScreenOff(): String {
+        releaseKeepScreenOn()
+        return "Pantalla normal: el teléfono volverá a suspenderse según su configuración."
+    }
+
+    /**
+     * Libera el WakeLock de KEEP_SCREEN_ON si sigue retenido. Se invoca al
+     * ejecutar ALLOW_SCREEN_OFF y al detener/destruir el servicio de escucha.
+     */
+    fun releaseKeepScreenOn() {
+        keepScreenTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        keepScreenTimeoutRunnable = null
+        val lock = keepScreenWakeLock
+        keepScreenWakeLock = null
+        if (lock?.isHeld == true) {
+            runCatching { lock.release() }
+        }
+        updateScreenKeptOnState(false)
+    }
+
+    private fun updateScreenKeptOnState(active: Boolean) {
+        VoiceStateStore.setScreenKeptOn(active)
+        VoiceListenerService.refreshNotificationIfRunning(appContext)
+    }
+
     private fun lockScreen(): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
             val message = "Bloquear pantalla requiere Android 9 o superior."
@@ -1050,9 +1130,10 @@ class CommandExecutor(context: Context) {
         }
     }
 
-    /** Libera el reproductor y cancela macros/bucles en curso. */
+    /** Libera el reproductor, macros/bucles y el WakeLock de pantalla fija. */
     fun release() {
         stopRepeating(showFeedback = false)
+        releaseKeepScreenOn()
         macroScope.cancel()
         mainHandler.post { stopCurrentPlayer() }
     }
@@ -1064,6 +1145,7 @@ class CommandExecutor(context: Context) {
         private const val WHATSAPP_OPEN_DELAY_MS = 1000L
         private const val WHATSAPP_RESULTS_DELAY_MS = 700L
         private const val WAKE_UNLOCK_SWIPE_DELAY_MS = 450L
+        private const val KEEP_SCREEN_ON_TIMEOUT_MS = 30L * 60L * 1000L
         private val ALARM_TIME_REGEX = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$")
     }
 }

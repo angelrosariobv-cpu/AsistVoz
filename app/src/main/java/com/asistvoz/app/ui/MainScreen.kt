@@ -180,6 +180,7 @@ fun MainScreen(viewModel: MainViewModel) {
         .collectAsStateWithLifecycle()
     val pendingImport by viewModel.pendingImport.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val isScreenKeptOn by viewModel.isScreenKeptOn.collectAsStateWithLifecycle()
     val accentHex by ThemeColorRepository.accentHex.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -500,6 +501,14 @@ fun MainScreen(viewModel: MainViewModel) {
 
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     PanelHeader(count = panelCommands.size)
+                }
+
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    PanelScreenQuickControls(
+                        screenKeptOn = isScreenKeptOn,
+                        onKeepScreenOn = { viewModel.runQuickAction(ActionType.KEEP_SCREEN_ON) },
+                        onAllowScreenOff = { viewModel.runQuickAction(ActionType.ALLOW_SCREEN_OFF) }
+                    )
                 }
 
                 if (panelCommands.isEmpty()) {
@@ -3944,6 +3953,94 @@ private fun FloatingBubbleCard(
                 checked = enabled,
                 onCheckedChange = onToggle
             )
+        }
+    }
+}
+
+@Composable
+private fun PanelScreenQuickControls(
+    screenKeptOn: Boolean,
+    onKeepScreenOn: () -> Unit,
+    onAllowScreenOff: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surface,
+        contentColor = colors.onSurface,
+        border = BorderStroke(
+            1.dp,
+            if (screenKeptOn) colors.primary.copy(alpha = 0.65f) else colors.outlineVariant
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Control de pantalla",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (screenKeptOn) {
+                            "Pantalla fija activa: no se apagará sola (máx. 30 min)."
+                        } else {
+                            "Botones rápidos opcionales de pantalla fija."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (screenKeptOn) colors.primary else colors.onSurfaceVariant
+                    )
+                }
+                if (screenKeptOn) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = colors.primary.copy(alpha = 0.16f),
+                        contentColor = colors.primary
+                    ) {
+                        Text(
+                            text = "Pantalla fija",
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onKeepScreenOn,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.primary)
+                ) {
+                    Text(
+                        text = "Mantener pantalla",
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                OutlinedButton(
+                    onClick = onAllowScreenOff,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = "Permitir apagar",
+                        style = MaterialTheme.typography.labelMedium,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
     }
 }

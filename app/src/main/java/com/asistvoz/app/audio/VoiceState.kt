@@ -45,6 +45,15 @@ object VoiceStateStore {
     private val _state = MutableStateFlow(VoiceState())
     val state: StateFlow<VoiceState> = _state.asStateFlow()
 
+    private val _isScreenKeptOn = MutableStateFlow(false)
+    val isScreenKeptOn: StateFlow<Boolean> = _isScreenKeptOn.asStateFlow()
+
+    fun setScreenKeptOn(active: Boolean) {
+        if (_isScreenKeptOn.value != active) {
+            _isScreenKeptOn.value = active
+        }
+    }
+
     fun setModelPreparing() = _state.update {
         it.copy(isPreparingModel = true, modelError = null)
     }

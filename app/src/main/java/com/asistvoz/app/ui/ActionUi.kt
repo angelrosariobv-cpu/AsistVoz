@@ -77,6 +77,8 @@ internal fun actionCategory(action: ActionType): ActionCategory = when (action) 
 
     ActionType.ENCENDER_PANTALLA,
     ActionType.WAKE_AND_OPEN_LOCKSCREEN,
+    ActionType.KEEP_SCREEN_ON,
+    ActionType.ALLOW_SCREEN_OFF,
     ActionType.BLOQUEAR_PANTALLA,
     ActionType.MENU_APAGADO,
     ActionType.CAPTURA_PANTALLA,
@@ -102,6 +104,8 @@ internal fun actionTitle(action: ActionType): String = when (action) {
     ActionType.BUSCAR_MUSICA -> "Buscar música"
     ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
     ActionType.WAKE_AND_OPEN_LOCKSCREEN -> "Encender y mostrar desbloqueo"
+    ActionType.KEEP_SCREEN_ON -> "Mantener pantalla encendida"
+    ActionType.ALLOW_SCREEN_OFF -> "Permitir apagar pantalla"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -137,6 +141,10 @@ internal fun actionShortHint(action: ActionType): String = when (action) {
     ActionType.ENCENDER_PANTALLA -> "Despierta la pantalla con un wake lock temporal de 3 s"
     ActionType.WAKE_AND_OPEN_LOCKSCREEN ->
         "Enciende la pantalla y desliza el bloqueo hacia arriba sin teclear PIN (requiere accesibilidad)"
+    ActionType.KEEP_SCREEN_ON ->
+        "Mantiene la pantalla encendida con un WakeLock dedicado hasta 30 min (se libera al detener la escucha)"
+    ActionType.ALLOW_SCREEN_OFF ->
+        "Libera la pantalla fija y devuelve el tiempo normal de suspensión"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquea la pantalla (requiere accesibilidad)"
     ActionType.MENU_APAGADO -> "Abre el menú de energía para apagar o reiniciar"
     ActionType.CAPTURA_PANTALLA -> "Toma una captura de pantalla (requiere accesibilidad)"
@@ -171,6 +179,8 @@ internal fun actionIcon(action: ActionType): ImageVector = when (action) {
     ActionType.BUSCAR_MUSICA -> Icons.Default.Search
     ActionType.ENCENDER_PANTALLA -> Icons.Default.WbSunny
     ActionType.WAKE_AND_OPEN_LOCKSCREEN -> Icons.Default.WbSunny
+    ActionType.KEEP_SCREEN_ON -> Icons.Default.WbSunny
+    ActionType.ALLOW_SCREEN_OFF -> Icons.Default.PowerSettingsNew
     ActionType.BLOQUEAR_PANTALLA -> Icons.Default.Lock
     ActionType.MENU_APAGADO -> Icons.Default.PowerSettingsNew
     ActionType.CAPTURA_PANTALLA -> Icons.Default.PhotoCamera
@@ -295,6 +305,8 @@ internal fun actionStepSummary(
     ActionType.MUSICA_SIGUIENTE -> "Siguiente canción"
     ActionType.ENCENDER_PANTALLA -> "Encender pantalla"
     ActionType.WAKE_AND_OPEN_LOCKSCREEN -> "Encender y mostrar desbloqueo"
+    ActionType.KEEP_SCREEN_ON -> "Mantener pantalla encendida"
+    ActionType.ALLOW_SCREEN_OFF -> "Permitir apagar pantalla"
     ActionType.BLOQUEAR_PANTALLA -> "Bloquear pantalla"
     ActionType.MENU_APAGADO -> "Menú de apagado"
     ActionType.CAPTURA_PANTALLA -> "Captura de pantalla"
@@ -312,6 +324,8 @@ internal fun actionValueSummary(
         ActionType.LINTERNA_OFF,
         ActionType.ENCENDER_PANTALLA,
         ActionType.WAKE_AND_OPEN_LOCKSCREEN,
+        ActionType.KEEP_SCREEN_ON,
+        ActionType.ALLOW_SCREEN_OFF,
         ActionType.BLOQUEAR_PANTALLA,
         ActionType.MENU_APAGADO,
         ActionType.CAPTURA_PANTALLA,
