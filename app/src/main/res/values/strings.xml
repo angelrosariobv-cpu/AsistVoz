@@ -7,6 +7,7 @@
     <string name="notification_text">Di «asistente» o «compu» y después tu comando. Toca «Detener» para pausar.</string>
     <string name="notification_stop">Detener</string>
     <string name="notification_listen_now">Escuchar ahora</string>
+    <string name="notification_screen_fixed">Pantalla fija</string>
     <string name="accessibility_service_label">AsistVoz</string>
     <string name="accessibility_service_description">Permite a AsistVoz bloquear la pantalla, abrir el menú de apagado, tomar capturas de pantalla, deslizar la pantalla hacia abajo, hacer clic/tocar un punto concreto y buscar grupos en WhatsApp (pulsar Buscar, escribir el nombre y tocar el primer resultado). Solo inspecciona la pantalla de WhatsApp durante esa búsqueda; no lee ni almacena el contenido de otras aplicaciones.</string>
 </resources>

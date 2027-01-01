@@ -15,6 +15,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.asistvoz.app.BuildConfig
 import com.asistvoz.app.accessibility.AsistVozAccessibilityService
+import com.asistvoz.app.audio.AudioImporter
 import com.asistvoz.app.audio.CommandDispatcher
 import com.asistvoz.app.audio.FreeRecognizerRecorder
 import com.asistvoz.app.audio.KeywordTemplateCalibrator
@@ -26,6 +27,7 @@ import com.asistvoz.app.audio.VoiceListenerService
 import com.asistvoz.app.audio.VoiceState
 import com.asistvoz.app.audio.VoiceStateStore
 import com.asistvoz.app.overlay.FloatingButtonService
+import com.asistvoz.app.data.ActionType
 import com.asistvoz.app.data.BackupData
 import com.asistvoz.app.data.BackupRepository
 import com.asistvoz.app.data.CommandRepository
@@ -60,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.roundToInt
 
 data class ModelPrepState(
     val isPreparing: Boolean = true,
@@ -141,6 +144,28 @@ sealed interface SherpaVoiceCaptureState {
     data class Error(val message: String) : SherpaVoiceCaptureState
 }
 
+/** Estado de la importación de audios para el perfil maestro Sherpa-ONNX. */
+sealed interface SherpaAudioImportState {
+    data object Idle : SherpaAudioImportState
+    data class Processing(
+        val fileIndex: Int,
+        val totalFiles: Int,
+        val fileName: String,
+        val validSegments: Int
+    ) : SherpaAudioImportState
+
+    data class Success(
+        val addedSegments: Int,
+        val profileSegments: Int,
+        val filesProcessed: Int,
+        val failedFiles: List<String>,
+        val replaced: Boolean,
+        val thresholdPercent: Int
+    ) : SherpaAudioImportState
+
+    data class Error(val message: String) : SherpaAudioImportState
+}
+
 /** Resumen del respaldo leído a la espera de elegir Combinar o Reemplazar. */
 data class PendingImportInfo(
     val commandCount: Int,
@@ -155,6 +180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---------- Estado de escucha (compartido con el servicio) ----------
     val voiceState: StateFlow<VoiceState> = VoiceStateStore.state
+    val isScreenKeptOn: StateFlow<Boolean> = VoiceStateStore.isScreenKeptOn
 
     // ---------- Modelo de voz ----------
     private val _modelState = MutableStateFlow(ModelPrepState())
@@ -280,6 +306,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _sherpaVoiceCaptureState.asStateFlow()
     private var sherpaVoiceCaptureJob: Job? = null
 
+    private val _sherpaAudioImportState =
+        MutableStateFlow<SherpaAudioImportState>(SherpaAudioImportState.Idle)
+    val sherpaAudioImportState: StateFlow<SherpaAudioImportState> =
+        _sherpaAudioImportState.asStateFlow()
+    private var sherpaAudioImportJob: Job? = null
+
     private data class BootstrapState(
         val commands: List<VoiceCommand>,
         val slangEntries: List<SlangEntry>,
@@ -344,7 +376,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasVoiceKeyVector = VoiceKeyRepository.hasVector(app),
                     sherpaVoiceEnabled = SherpaVoiceKey.isEnabled(app),
                     sherpaVoiceThreshold = SherpaVoiceKey.threshold(app),
-                    sherpaEmbeddingCount = SherpaVoiceKey.loadEmbeddings(app).size
+                    sherpaEmbeddingCount = SherpaVoiceKey.profileSegmentCount(app)
                 )
             }
             _commands.value = loaded.commands
@@ -667,7 +699,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (enabled && !_hasSherpaEmbeddings.value) {
             _sherpaVoiceEnabled.value = false
             showMessage(
-                "Primero graba tu voz (6 tomas de 2.5 s) para activar el portero Sherpa-ONNX."
+                "Primero graba tu voz (6 tomas de 2.5 s) o importa audios para activar el portero Sherpa-ONNX."
             )
             return
         }
@@ -775,19 +807,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val totalCount = withContext(Dispatchers.IO) {
                     if (extraTake) {
-                        val existing = SherpaVoiceKey.loadEmbeddings(app)
-                        val combined = existing + newEmbeddings
-                        if (SherpaVoiceKey.saveEmbeddings(app, combined)) {
-                            combined.size
-                        } else {
-                            -1
-                        }
+                        SherpaVoiceKey.addRecordedEmbeddings(app, newEmbeddings)
+                    } else if (SherpaVoiceKey.saveRecordedProfile(app, newEmbeddings)) {
+                        newEmbeddings.size
                     } else {
-                        if (SherpaVoiceKey.saveEmbeddings(app, newEmbeddings)) {
-                            newEmbeddings.size
-                        } else {
-                            -1
-                        }
+                        -1
                     }
                 }
                 if (totalCount < 0) {
@@ -834,6 +858,120 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _sherpaVoiceCaptureState.value !is SherpaVoiceCaptureState.Preparing
         ) {
             _sherpaVoiceCaptureState.value = SherpaVoiceCaptureState.Idle
+        }
+    }
+
+    // ======================= Importar audios (perfil maestro Sherpa) =======================
+
+    fun importSherpaVoiceAudios(uris: List<Uri>, replace: Boolean) {
+        if (sherpaAudioImportJob?.isActive == true) return
+        if (uris.isEmpty()) return
+        sherpaAudioImportJob = viewModelScope.launch {
+            _sherpaAudioImportState.value = SherpaAudioImportState.Processing(
+                fileIndex = 0,
+                totalFiles = uris.size,
+                fileName = "Preparando modelos…",
+                validSegments = 0
+            )
+            try {
+                val existingCount = withContext(Dispatchers.IO) {
+                    SherpaVoiceKey.profileSegmentCount(app)
+                }
+                val maxNew = if (replace) {
+                    SherpaVoiceKey.MAX_PROFILE_SEGMENTS
+                } else {
+                    (SherpaVoiceKey.MAX_PROFILE_SEGMENTS - existingCount).coerceAtLeast(0)
+                }
+                if (maxNew <= 0) {
+                    val message = "El perfil ya tiene ${SherpaVoiceKey.MAX_PROFILE_SEGMENTS} segmentos. " +
+                        "Elige «Reemplazar huella actual» para importar un paquete nuevo."
+                    _sherpaAudioImportState.value = SherpaAudioImportState.Error(message)
+                    showToast(message)
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    if (!ModelInstaller.isSherpaSpeakerModelReady(app)) {
+                        ModelInstaller.ensureSherpaSpeakerModelExtracted(app)
+                    }
+                }
+                val result = AudioImporter.importAudios(
+                    context = app,
+                    uris = uris,
+                    maxTotalSegments = maxNew
+                ) { progress ->
+                    _sherpaAudioImportState.value = SherpaAudioImportState.Processing(
+                        fileIndex = progress.fileIndex,
+                        totalFiles = progress.totalFiles,
+                        fileName = progress.fileName,
+                        validSegments = progress.validSegments
+                    )
+                }
+                if (result.embeddings.isEmpty()) {
+                    val detail = if (result.failedFiles.isNotEmpty()) {
+                        " " + result.failedFiles.joinToString("; ")
+                    } else {
+                        ""
+                    }
+                    val message =
+                        "No se encontraron segmentos de voz válidos en los audios seleccionados.$detail"
+                    _sherpaAudioImportState.value = SherpaAudioImportState.Error(message)
+                    showToast(
+                        "No se importó ninguna huella: archivos sin voz válida o formato no soportado."
+                    )
+                    return@launch
+                }
+                val saved = withContext(Dispatchers.IO) {
+                    SherpaVoiceKey.saveImportedProfile(app, result.embeddings, replace)
+                }
+                if (!saved) {
+                    throw IllegalStateException("No se pudo guardar el perfil de voz importado.")
+                }
+                val profileCount = withContext(Dispatchers.IO) {
+                    SherpaVoiceKey.profileSegmentCount(app)
+                }
+                SherpaVoiceKey.setEnabled(app, true)
+                _sherpaVoiceEnabled.value = true
+                _hasSherpaEmbeddings.value = true
+                _sherpaEmbeddingCount.value = profileCount
+                val thresholdPercent = (SherpaVoiceKey.threshold(app) * 100f).roundToInt()
+                _sherpaAudioImportState.value = SherpaAudioImportState.Success(
+                    addedSegments = result.validSegments,
+                    profileSegments = profileCount,
+                    filesProcessed = result.filesProcessed,
+                    failedFiles = result.failedFiles,
+                    replaced = replace,
+                    thresholdPercent = thresholdPercent
+                )
+                if (result.failedFiles.isNotEmpty()) {
+                    showToast(
+                        "Perfil importado con ${result.failedFiles.size} archivo(s) omitido(s)."
+                    )
+                } else {
+                    showToast(
+                        "Perfil de voz importado: ${result.validSegments} segmentos válidos."
+                    )
+                }
+            } catch (e: CancellationException) {
+                _sherpaAudioImportState.value = SherpaAudioImportState.Idle
+                throw e
+            } catch (e: Exception) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo importar el perfil de voz."
+                _sherpaAudioImportState.value = SherpaAudioImportState.Error(message)
+                showToast(message)
+            }
+        }
+    }
+
+    fun cancelSherpaAudioImport() {
+        sherpaAudioImportJob?.cancel()
+        sherpaAudioImportJob = null
+        _sherpaAudioImportState.value = SherpaAudioImportState.Idle
+    }
+
+    fun resetSherpaAudioImportState() {
+        if (_sherpaAudioImportState.value !is SherpaAudioImportState.Processing) {
+            _sherpaAudioImportState.value = SherpaAudioImportState.Idle
         }
     }
 
@@ -891,6 +1029,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrElse { error ->
                 val detail = error.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
                 "No se pudo ejecutar el comando: $detail."
+            }
+            VoiceStateStore.setActionFeedback(feedback)
+            if (feedback.isNotBlank()) showToast(feedback)
+        }
+    }
+
+    /** Ejecuta una acción rápida sin comando (botones de control de pantalla del Panel). */
+    fun runQuickAction(action: ActionType) {
+        viewModelScope.launch {
+            val feedback = runCatching {
+                CommandDispatcher.executor(app).executeSingleAction(action.name, "")
+            }.getOrElse { error ->
+                val detail = error.message?.takeIf { it.isNotBlank() } ?: "error desconocido"
+                "No se pudo ejecutar la acción: $detail."
             }
             VoiceStateStore.setActionFeedback(feedback)
             if (feedback.isNotBlank()) showToast(feedback)

@@ -370,6 +370,34 @@ internal fun ActionValueInput(
                 )
             }
 
+            ActionType.WAKE_AND_OPEN_LOCKSCREEN -> {
+                Text(
+                    text = "Enciende la pantalla con un wake lock de 3 s y, si está bloqueada, " +
+                        "desliza hacia arriba mediante el servicio de accesibilidad para mostrar " +
+                        "la pantalla de PIN/patrón/huella. No introduce ni guarda contraseñas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            ActionType.KEEP_SCREEN_ON -> {
+                Text(
+                    text = "Mantiene la pantalla encendida con un WakeLock dedicado (máximo 30 min). " +
+                        "Se libera automáticamente al detener la escucha o al decir «apaga normal».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            ActionType.ALLOW_SCREEN_OFF -> {
+                Text(
+                    text = "Libera el bloqueo de pantalla fija y devuelve el tiempo normal de " +
+                        "suspensión configurado en Android/HyperOS.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             ActionType.MACRO -> {
                 Text(
                     text = "Una secuencia no puede contener otra secuencia.",

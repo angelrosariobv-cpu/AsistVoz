@@ -42,7 +42,12 @@ import com.asistvoz.app.data.buildAliasDescriptions
 import com.asistvoz.app.data.buildExpandedCommandMap
 import com.asistvoz.app.data.buildGrammarFromLookup
 import com.asistvoz.app.data.countSlangAliases
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.vosk.Model
@@ -51,6 +56,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.util.EnumMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -146,6 +152,12 @@ class VoiceListenerService : Service() {
         STOP
     }
 
+    /** Aprobación asíncrona del Túnel 1 (portero Sherpa) para el bucle de audio. */
+    private data class GateApproval(
+        val scorePercent: Int,
+        val thresholdPercent: Int
+    )
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -159,6 +171,16 @@ class VoiceListenerService : Service() {
             ACTION_STOP -> {
                 VoiceStateStore.markStopped()
                 stopListening()
+                return START_NOT_STICKY
+            }
+
+            ACTION_REFRESH_NOTIFICATION -> {
+                if (sessionActive) {
+                    runCatching {
+                        getSystemService(NotificationManager::class.java)
+                            ?.notify(NOTIFICATION_ID, buildNotification())
+                    }
+                }
                 return START_NOT_STICKY
             }
 
@@ -396,21 +418,27 @@ class VoiceListenerService : Service() {
         // Arquitectura de dos túneles (Sherpa-ONNX delante de Vosk):
         // - gateActive=false (Sherpa apagado/sin huellas): Vosk directo como antes.
         // - gateActive=true: el audio solo llega a Vosk tras validar la voz.
+        // La evaluación de Sherpa corre asíncrona en Dispatchers.Default para no
+        // bloquear el bucle de record.read(...).
+        val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val isEvaluating = AtomicBoolean(false)
+        val pendingApproval = AtomicReference<GateApproval?>(null)
         var gateActive = SherpaVoiceKey.isEnabled(appContext) &&
             SherpaVoiceKey.hasEmbeddings(appContext)
         var tunnelOpen = !gateActive
         var lastGateEvalMs = 0L
-        var lastGateLogMs = 0L
         var lastVoiceAtMs = 0L
         var gateVoiceActive = false
+        var noiseFloor = GATE_NOISE_FLOOR_INITIAL
 
-        fun feedVosk(samples: ShortArray, length: Int) {
+        fun feedVosk(samples: ShortArray, length: Int, voiceAlreadyVerified: Boolean) {
             if (length <= 0) return
             if (recognizer.acceptWaveForm(samples, length)) {
                 processResult(
                     json = recognizer.result,
                     priority = false,
-                    requireActivation = true
+                    requireActivation = true,
+                    voiceAlreadyVerified = voiceAlreadyVerified
                 )
             } else {
                 updatePartialUi(recognizer)
@@ -444,74 +472,105 @@ class VoiceListenerService : Service() {
                 // Alimenta siempre el buffer circular de 2,5 s en paralelo.
                 ringBuffer.append(chunk, read)
                 val now = SystemClock.elapsedRealtime()
+                val effectiveThreshold = maxOf(
+                    GATE_RMS_THRESHOLD,
+                    noiseFloor * GATE_NOISE_FLOOR_MULTIPLIER
+                )
 
                 if (!gateActive) {
                     // Modo directo: Sherpa apagado o sin huellas guardadas.
-                    feedVosk(chunk, read)
+                    feedVosk(chunk, read, voiceAlreadyVerified = false)
                     continue
+                }
+
+                // Apertura diferida del Túnel 2 cuando la evaluación asíncrona
+                // del Túnel 1 aprobó la voz (el bucle nunca dejó de leer audio).
+                if (!tunnelOpen) {
+                    val approval = pendingApproval.getAndSet(null)
+                    if (approval != null) {
+                        tunnelOpen = true
+                        gateVoiceActive = false
+                        lastVoiceAtMs = now
+                        lastPartialUiMs = 0L
+                        lastPartialUiText = ""
+                        val prefill = ringBuffer.snapshotLast(AudioRingBuffer.PREFILL_1_5S)
+                        Log.d(
+                            GATE_TAG,
+                            "Abierto: ${approval.scorePercent}% ≥ " +
+                                "${approval.thresholdPercent}% (prefill=${prefill.size} muestras)"
+                        )
+                        if (prefill.isNotEmpty()) {
+                            feedVosk(prefill, prefill.size, voiceAlreadyVerified = true)
+                        }
+                        continue
+                    }
                 }
 
                 val rms = computeRms(chunk, read)
                 if (tunnelOpen) {
                     // Túnel 2 abierto: audio en tiempo real hacia Vosk.
-                    if (rms >= GATE_RMS_THRESHOLD) lastVoiceAtMs = now
-                    feedVosk(chunk, read)
+                    if (rms >= effectiveThreshold) lastVoiceAtMs = now
+                    feedVosk(chunk, read, voiceAlreadyVerified = true)
                     if (now - lastVoiceAtMs >= GATE_GRACE_MS) {
                         tunnelOpen = false
                         gateVoiceActive = false
                         runCatching { recognizer.reset() }
+                        ringBuffer.clear()
                         lastPartialUiMs = 0L
                         lastPartialUiText = ""
                         lastGateEvalMs = now
                         lastVoiceAtMs = 0L
-                        Log.d(GATE_TAG, "Túnel 2 cerrado tras gracia de ${GATE_GRACE_MS} ms; recognizer.reset()")
+                        Log.d(
+                            GATE_TAG,
+                            "Túnel 2 cerrado tras gracia de ${GATE_GRACE_MS} ms; recognizer.reset()"
+                        )
                     }
                     continue
                 }
 
-                // Túnel 1: portero biométrico (RMS + Sherpa). Se evalúa cada
-                // 400 ms mientras hay voz y también al terminar una frase corta.
-                val voiceActive = rms >= GATE_RMS_THRESHOLD
+                // Túnel 1: portero biométrico (RMS adaptativo + Sherpa).
+                // Piso de ruido móvil muy lento: baja rápido con silencios y
+                // sube despacio con ruido constante (abanico, calle, video bajo).
+                val voiceActive = rms >= effectiveThreshold
+                noiseFloor = updateNoiseFloor(noiseFloor, rms)
                 val shouldEvaluate = (voiceActive &&
                     now - lastGateEvalMs >= GATE_EVAL_INTERVAL_MS) ||
                     (!voiceActive && gateVoiceActive &&
                         now - lastGateEvalMs >= GATE_EVAL_END_MIN_MS)
                 gateVoiceActive = voiceActive
                 if (!shouldEvaluate) continue
+                if (!isEvaluating.compareAndSet(false, true)) continue
                 lastGateEvalMs = now
                 val pcmWindow = ringBuffer.snapshotLast(AudioRingBuffer.TWO_SECONDS)
-                if (pcmWindow.isEmpty()) continue
-                val verification = runBlocking(Dispatchers.Default) {
-                    SherpaVoiceKey.verify(appContext, pcmWindow)
-                }
-                if (!verification.checked) continue
-                val scorePercent = percent(verification.score)
-                val thresholdPercent = percent(verification.threshold)
-                if (!verification.passed) {
-                    if (now - lastGateLogMs >= GATE_EVAL_INTERVAL_MS) {
-                        lastGateLogMs = now
-                        Log.d(GATE_TAG, "Bloqueado: $scorePercent% < $thresholdPercent%")
-                    }
+                if (pcmWindow.isEmpty()) {
+                    isEvaluating.set(false)
                     continue
                 }
-
-                // Túnel 2: voz propia confirmada. Enviar últimos ~1,5 s a Vosk
-                // para no cortar el inicio de «Jarvis» y seguir en tiempo real.
-                tunnelOpen = true
-                gateVoiceActive = false
-                lastVoiceAtMs = now
-                lastPartialUiMs = 0L
-                lastPartialUiText = ""
-                val prefill = ringBuffer.snapshotLast(AudioRingBuffer.PREFILL_1_5S)
-                Log.d(
-                    GATE_TAG,
-                    "Abierto: $scorePercent% ≥ $thresholdPercent% (prefill=${prefill.size} muestras)"
-                )
-                if (prefill.isNotEmpty()) {
-                    feedVosk(prefill, prefill.size)
+                gateScope.launch {
+                    try {
+                        val verification = SherpaVoiceKey.verify(appContext, pcmWindow)
+                        if (!isActive) return@launch
+                        if (!verification.checked) return@launch
+                        val scorePercent = percent(verification.score)
+                        val thresholdPercent = percent(verification.threshold)
+                        if (!verification.passed) {
+                            Log.d(GATE_TAG, "Bloqueado: $scorePercent% < $thresholdPercent%")
+                            // Descarta el audio antiguo rechazado y conserva un
+                            // margen corto de seguridad (0,8 s) para el pre-buffer.
+                            ringBuffer.retainLast(AudioRingBuffer.PREFILL_SAFETY_800MS)
+                            return@launch
+                        }
+                        pendingApproval.set(GateApproval(scorePercent, thresholdPercent))
+                    } catch (t: Throwable) {
+                        Log.w(GATE_TAG, "Error en evaluación Sherpa", t)
+                    } finally {
+                        isEvaluating.set(false)
+                    }
                 }
             }
         } finally {
+            gateScope.cancel()
+            pendingApproval.set(null)
             runCatching { recognizer.close() }
         }
         return ContinuousResult.STOP
@@ -540,6 +599,19 @@ class VoiceListenerService : Service() {
             sum += v * v
         }
         return kotlin.math.sqrt(sum / n)
+    }
+
+    /**
+     * Piso de ruido móvil muy lento: sigue rápido los descensos (silencio) y
+     * sube despacio con ruido de fondo constante.
+     */
+    private fun updateNoiseFloor(current: Double, rms: Double): Double {
+        val alpha = if (rms < current) {
+            GATE_NOISE_FLOOR_DOWN_ALPHA
+        } else {
+            GATE_NOISE_FLOOR_ALPHA
+        }
+        return (current + alpha * (rms - current)).coerceAtLeast(0.0)
     }
 
     /** Devuelve (palabra_de_activación, resto) si el texto empieza por una. */
@@ -621,7 +693,8 @@ class VoiceListenerService : Service() {
     private fun processResult(
         json: String,
         priority: Boolean,
-        requireActivation: Boolean
+        requireActivation: Boolean,
+        voiceAlreadyVerified: Boolean = false
     ): Boolean {
         val appContext = applicationContext
         val rawText = parseTextField(json, "text")
@@ -699,9 +772,12 @@ class VoiceListenerService : Service() {
         }
 
         // Portero de voz Sherpa-ONNX: solo tras comando válido y exacto.
-        // ACTION_PUSH_TO_TALK (priority = true) siempre salta esta verificación.
+        // Si el Túnel 1 ya aprobó la apertura (voiceAlreadyVerified), se confía
+        // en esa aprobación y no se repite la verificación sobre el silencio
+        // final del endpoint. ACTION_PUSH_TO_TALK (priority = true) la salta.
         var sherpaVoiceDiagnostic: String? = null
         if (!priority &&
+            !voiceAlreadyVerified &&
             SherpaVoiceKey.isEnabled(appContext) &&
             SherpaVoiceKey.hasEmbeddings(appContext)
         ) {
@@ -842,6 +918,8 @@ class VoiceListenerService : Service() {
         stopRequested.set(true)
         sessionActive = false
         isRunning = false
+        // Limpieza segura: no dejar la pantalla fija encendida al detener la escucha.
+        commandExecutor?.releaseKeepScreenOn()
         restoreMusicVolume()
         VoiceStateStore.setPushToTalkActive(false)
         priorityActive = false
@@ -865,6 +943,8 @@ class VoiceListenerService : Service() {
         releaseAudioEffects()
         reportStoppedIfNeeded()
         isRunning = false
+        // Limpieza segura del WakeLock de pantalla fija antes de soltar el executor.
+        commandExecutor?.releaseKeepScreenOn()
         // El CommandExecutor es compartido con el Panel/burbuja: no se libera
         // al destruir el servicio de escucha.
         commandExecutor = null
@@ -884,6 +964,7 @@ class VoiceListenerService : Service() {
         sessionActive = false
         stopRequested.set(true)
         isRunning = false
+        commandExecutor?.releaseKeepScreenOn()
         runCatching { audioRecord?.stop() }
         restoreMusicVolume()
         VoiceStateStore.setPushToTalkActive(false)
@@ -1080,7 +1161,7 @@ class VoiceListenerService : Service() {
             stopIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic_notification)
             .setContentTitle(getString(R.string.notification_title))
             .setContentText(getString(R.string.notification_text))
@@ -1097,7 +1178,10 @@ class VoiceListenerService : Service() {
                 pushToTalkPendingIntent
             )
             .addAction(R.drawable.ic_stop, getString(R.string.notification_stop), stopPendingIntent)
-            .build()
+        if (VoiceStateStore.isScreenKeptOn.value) {
+            builder.setSubText(getString(R.string.notification_screen_fixed))
+        }
+        return builder.build()
     }
 
     // ------------------------------------------------------- Ring buffer PCM
@@ -1145,6 +1229,10 @@ class VoiceListenerService : Service() {
         private const val GATE_EVAL_END_MIN_MS = 200L
         private const val GATE_GRACE_MS = 2000L
         private const val GATE_RMS_THRESHOLD = 250.0
+        private const val GATE_NOISE_FLOOR_MULTIPLIER = 2.2
+        private const val GATE_NOISE_FLOOR_INITIAL = 100.0
+        private const val GATE_NOISE_FLOOR_ALPHA = 0.005
+        private const val GATE_NOISE_FLOOR_DOWN_ALPHA = 0.05
         private const val CHANNEL_ID = "asistvoz_listening"
         private const val NOTIFICATION_ID = 4101
         private const val SAMPLE_RATE = AudioKeywordMatcher.SAMPLE_RATE
@@ -1167,12 +1255,23 @@ class VoiceListenerService : Service() {
         const val ACTION_STOP = "com.asistvoz.app.action.STOP_LISTENING"
         const val ACTION_RELOAD_GRAMMAR = "com.asistvoz.app.action.RELOAD_GRAMMAR"
         const val ACTION_PUSH_TO_TALK = "com.asistvoz.app.action.PUSH_TO_TALK"
+        const val ACTION_REFRESH_NOTIFICATION = "com.asistvoz.app.action.REFRESH_NOTIFICATION"
 
         @Volatile
         private var isRunning = false
 
         /** True mientras el servicio está activo (cargando o escuchando). */
         fun isSessionRunning(): Boolean = isRunning
+
+        /** Refresca la notificación persistente si el servicio está activo. */
+        fun refreshNotificationIfRunning(context: Context) {
+            if (!isRunning) return
+            val appContext = context.applicationContext
+            val intent = Intent(appContext, VoiceListenerService::class.java)
+                .setAction(ACTION_REFRESH_NOTIFICATION)
+            runCatching { appContext.startService(intent) }
+                .onFailure { Log.w(TAG, "No se pudo refrescar la notificación", it) }
+        }
 
         /**
          * Envía ACTION_RELOAD_GRAMMAR al servicio para que refresque el mapa y

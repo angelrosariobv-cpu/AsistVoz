@@ -1,6 +1,6 @@
 # AsistVoz Universal
 
-App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con comandos de voz **100 % offline**, sin anuncios ni suscripciones. Esta es la **edición universal e independiente** de AsistVoz, basada en la versión personal v1.0.35 y publicada desde la rama `universal`.
+App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con comandos de voz **100 % offline**, sin anuncios ni suscripciones. Esta es la **edición universal e independiente** de AsistVoz, basada en la versión personal v1.0.39 y publicada desde la rama `universal`.
 
 > **Nota de seguridad:** AsistVoz Universal es una app personal de código abierto, firmada para actualizaciones directas mediante APK; **no está publicada en Google Play**. Descarga el APK únicamente desde este repositorio oficial.
 
@@ -8,7 +8,7 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
 
 - `applicationId`: `com.asistvoz.universal` (instalable junto a `com.asistvoz.app` sin sobrescribirla).
 - Nombre visible: **AsistVoz Universal**.
-- Versión: `1.0.0-universal` (`versionCode 1000000`).
+- Versión: `1.0.1-universal` (`versionCode 1000001`).
 - Las actualizaciones automáticas están desactivadas en esta variante para no instalar encima los releases personales `v1.0.x`.
 - Artefacto y Release propios: `AsistVoz-Universal.apk` y tags `universal-v*`.
 
@@ -20,7 +20,9 @@ App Android nativa en Kotlin + Jetpack Compose para controlar el teléfono con c
   - Túnel 2: Vosk recibe el audio validado (con prefill de ~1,5 s) y se cierra tras 2 s de gracia con `recognizer.reset()`.
 - **Palabra de activación configurable** en español (por defecto `asistente, compu`). Si escribes `jarvis` se añaden automáticamente sus variantes fonéticas.
 - **Push-to-talk** (burbuja flotante verde neón, Tile de Ajustes Rápidos y notificación): salta la palabra de activación y la verificación de voz para ejecución instantánea y silencia `STREAM_MUSIC` durante 5 s.
-- **Llave de voz Sherpa-ONNX**: calibración en 6 tomas de 2,5 s con tonos variados, toma extra de refuerzo, centroide + puntuación combinada, umbral 30–80 % (55 % por defecto). Apagada por defecto hasta que el usuario grabe sus tomas.
+- **Llave de voz Sherpa-ONNX**: calibración en 6 tomas de 2,5 s con tonos variados, toma extra de refuerzo, centroide + puntuación combinada, umbral 30–80 % (55 % por defecto; 55–70 % sugerido con perfil importado). Apagada por defecto hasta que el usuario grabe sus tomas.
+- **Perfil maestro importado**: importa audios MP3/M4A/WAV/OGG/OPUS (SAF) decodificados de forma nativa a 16 kHz mono; ventanas de 2,5 s, máx. 10 segmentos por archivo y 60 por perfil, hasta 20 embeddings representativos + centroide maestro, con modo Reemplazar o Sumar.
+- **Control de pantalla**: acciones para encender y mostrar el desbloqueo, mantener la pantalla encendida (`AsistVoz:KeepScreenOn`, máx. 30 min, se libera al detener la escucha) y permitir apagar la pantalla.
 
 ## Universalidad y onboarding
 

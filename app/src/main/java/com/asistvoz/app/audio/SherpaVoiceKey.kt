@@ -35,10 +35,17 @@ object SherpaVoiceKey {
     private const val KEY_THRESHOLD = "threshold"
     private const val KEY_EMBEDDINGS = "embeddings_v1"
     private const val KEY_CENTROID = "centroid_v1"
+    private const val KEY_IMPORTED_PROFILE = "imported_profile_v1"
+    private const val KEY_SEGMENT_COUNT = "segment_count_v1"
+    private const val KEY_CENTROID_WEIGHT = "centroid_weight_v1"
 
     const val DEFAULT_THRESHOLD = 0.55f
     const val MIN_THRESHOLD = 0.30f
     const val MAX_THRESHOLD = 0.80f
+    const val SUGGESTED_MIN_THRESHOLD = 0.55f
+    const val SUGGESTED_MAX_THRESHOLD = 0.70f
+    const val MAX_STORED_EMBEDDINGS = 20
+    const val MAX_PROFILE_SEGMENTS = 60
     const val SAMPLE_RATE = 16000
 
     @Volatile
@@ -94,19 +101,140 @@ object SherpaVoiceKey {
         return result
     }
 
-    fun saveEmbeddings(context: Context, embeddings: List<FloatArray>): Boolean {
-        val normalized = embeddings.mapNotNull { normalize(it) }.filter { it.isNotEmpty() }
+    fun saveEmbeddings(context: Context, embeddings: List<FloatArray>): Boolean =
+        saveRecordedProfile(context, embeddings)
+
+    /**
+     * Reemplaza la huella por una calibración grabada (6 tomas o tomas
+     * extra): huella normal por pico + centroide (0.7/0.3).
+     */
+    fun saveRecordedProfile(context: Context, embeddings: List<FloatArray>): Boolean {
+        val normalized = normalizeAll(embeddings)
         if (normalized.isEmpty()) return false
         val centroid = averageAndNormalize(normalized) ?: return false
-        val array = JSONArray()
-        for (vector in normalized) {
-            array.put(encodeVector(vector))
-        }
+        val stored = pickRepresentative(normalized, MAX_STORED_EMBEDDINGS)
         prefs(context).edit()
-            .putString(KEY_EMBEDDINGS, array.toString())
+            .putString(KEY_EMBEDDINGS, encodeEmbeddings(stored).toString())
             .putString(KEY_CENTROID, encodeVector(centroid).toString())
+            .putBoolean(KEY_IMPORTED_PROFILE, false)
+            .putInt(KEY_SEGMENT_COUNT, normalized.size)
+            .putFloat(KEY_CENTROID_WEIGHT, normalized.size.toFloat())
             .apply()
         return true
+    }
+
+    /**
+     * Añade tomas grabadas extra sin borrar el perfil existente. Mantiene el
+     * centroide ponderado por número de segmentos y el límite de 20 embeddings
+     * almacenados. Devuelve el total de segmentos del perfil.
+     */
+    fun addRecordedEmbeddings(context: Context, embeddings: List<FloatArray>): Int {
+        val normalizedNew = normalizeAll(embeddings)
+        val currentCount = profileSegmentCount(context)
+        if (normalizedNew.isEmpty()) return currentCount
+        val newCentroid = averageAndNormalize(normalizedNew) ?: return currentCount
+        val existingEmbeddings = loadEmbeddings(context)
+        val existingCentroid = loadCentroid(context)
+        val existingWeight = centroidWeight(context)
+        val wasImported = isImportedProfile(context)
+        val combinedCentroid = if (existingCentroid != null && existingWeight > 0f) {
+            combineWeightedCentroids(
+                existingCentroid,
+                existingWeight,
+                newCentroid,
+                normalizedNew.size.toFloat()
+            ) ?: newCentroid
+        } else {
+            newCentroid
+        }
+        val combinedEmbeddings = pickRepresentative(
+            existingEmbeddings + normalizedNew,
+            MAX_STORED_EMBEDDINGS
+        )
+        val combinedCount = currentCount + normalizedNew.size
+        prefs(context).edit()
+            .putString(KEY_EMBEDDINGS, encodeEmbeddings(combinedEmbeddings).toString())
+            .putString(KEY_CENTROID, encodeVector(combinedCentroid).toString())
+            .putBoolean(KEY_IMPORTED_PROFILE, wasImported)
+            .putInt(KEY_SEGMENT_COUNT, combinedCount)
+            .putFloat(KEY_CENTROID_WEIGHT, existingWeight + normalizedNew.size.toFloat())
+            .apply()
+        return combinedCount
+    }
+
+    /**
+     * Guarda un perfil maestro importado de audios:
+     * - Reemplaza la huella actual (replace = true) o la suma.
+     * - Centroide maestro normalizado de TODOS los segmentos válidos.
+     * - Hasta 20 embeddings representativos en embeddings_v1.
+     */
+    fun saveImportedProfile(
+        context: Context,
+        embeddings: List<FloatArray>,
+        replace: Boolean
+    ): Boolean {
+        val normalizedNew = normalizeAll(embeddings)
+        if (normalizedNew.isEmpty()) return false
+        val newCentroid = averageAndNormalize(normalizedNew) ?: return false
+        val p = prefs(context)
+        if (replace) {
+            val stored = pickRepresentative(normalizedNew, MAX_STORED_EMBEDDINGS)
+            p.edit()
+                .putString(KEY_EMBEDDINGS, encodeEmbeddings(stored).toString())
+                .putString(KEY_CENTROID, encodeVector(newCentroid).toString())
+                .putBoolean(KEY_IMPORTED_PROFILE, true)
+                .putInt(KEY_SEGMENT_COUNT, normalizedNew.size)
+                .putFloat(KEY_CENTROID_WEIGHT, normalizedNew.size.toFloat())
+                .apply()
+            return true
+        }
+
+        val existingEmbeddings = loadEmbeddings(context)
+        val existingCentroid = loadCentroid(context)
+        val existingWeight = centroidWeight(context)
+        val combinedCentroid = if (existingCentroid != null && existingWeight > 0f) {
+            combineWeightedCentroids(
+                existingCentroid,
+                existingWeight,
+                newCentroid,
+                normalizedNew.size.toFloat()
+            ) ?: newCentroid
+        } else {
+            newCentroid
+        }
+        val combinedEmbeddings = pickRepresentative(
+            existingEmbeddings + normalizedNew,
+            MAX_STORED_EMBEDDINGS
+        )
+        val combinedCount = profileSegmentCount(context) + normalizedNew.size
+        p.edit()
+            .putString(KEY_EMBEDDINGS, encodeEmbeddings(combinedEmbeddings).toString())
+            .putString(KEY_CENTROID, encodeVector(combinedCentroid).toString())
+            .putBoolean(KEY_IMPORTED_PROFILE, true)
+            .putInt(KEY_SEGMENT_COUNT, combinedCount)
+            .putFloat(KEY_CENTROID_WEIGHT, existingWeight + normalizedNew.size.toFloat())
+            .apply()
+        return true
+    }
+
+    /** Número total de segmentos/tomas que representa el perfil guardado. */
+    fun profileSegmentCount(context: Context): Int {
+        val stored = prefs(context).getInt(KEY_SEGMENT_COUNT, -1)
+        if (stored >= 0) return stored
+        return loadEmbeddings(context).size
+    }
+
+    /** True si el perfil incluye una importación de audios (maestro). */
+    fun isImportedProfile(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_IMPORTED_PROFILE, false)
+
+    private fun centroidWeight(context: Context): Float {
+        val p = prefs(context)
+        val stored = p.getFloat(KEY_CENTROID_WEIGHT, -1f)
+        if (stored > 0f) return stored
+        val count = p.getInt(KEY_SEGMENT_COUNT, -1)
+        if (count > 0) return count.toFloat()
+        return loadEmbeddings(context).size.toFloat()
     }
 
     /**
@@ -139,6 +267,9 @@ object SherpaVoiceKey {
         prefs(context).edit()
             .remove(KEY_EMBEDDINGS)
             .remove(KEY_CENTROID)
+            .remove(KEY_IMPORTED_PROFILE)
+            .remove(KEY_SEGMENT_COUNT)
+            .remove(KEY_CENTROID_WEIGHT)
             .putBoolean(KEY_ENABLED, false)
             .apply()
     }
@@ -150,9 +281,23 @@ object SherpaVoiceKey {
     @Synchronized
     fun extractEmbedding(context: Context, pcm: ShortArray): FloatArray? {
         if (pcm.isEmpty()) return null
+        val samples = FloatArray(pcm.size) { i -> pcm[i] / 32768f }
+        return extractEmbeddingNormalized(context, samples)
+    }
+
+    /**
+     * Extrae un embedding L2-normalizado de PCM Float ya convertido a 16 kHz
+     * mono (rango -1..1). Se usa al importar audios decodificados.
+     */
+    @Synchronized
+    fun extractEmbeddingFloat(context: Context, samples: FloatArray): FloatArray? {
+        if (samples.isEmpty()) return null
+        return extractEmbeddingNormalized(context, samples)
+    }
+
+    private fun extractEmbeddingNormalized(context: Context, samples: FloatArray): FloatArray? {
         val appContext = context.applicationContext
         val ext = getExtractor(appContext) ?: return null
-        val samples = FloatArray(pcm.size) { i -> pcm[i] / 32768f }
         var stream: OnlineStream? = null
         return try {
             stream = ext.createStream()
@@ -214,8 +359,14 @@ object SherpaVoiceKey {
         } else {
             peakScore
         }
-        // Puntuación combinada más estable: nunca empeora el pico individual.
-        val finalScore = maxOf(peakScore, peakScore * 0.7f + avgScore * 0.3f)
+        // Con perfil importado pesa más el centroide maestro para evitar que un
+        // pico aislado abra el túnel ante otra voz. En huellas grabadas se
+        // mantiene la fórmula anterior (nunca empeora el pico individual).
+        val finalScore = if (isImportedProfile(appContext)) {
+            peakScore * 0.4f + avgScore * 0.6f
+        } else {
+            maxOf(peakScore, peakScore * 0.7f + avgScore * 0.3f)
+        }
         return SherpaVoiceVerification(
             checked = true,
             passed = finalScore >= thresholdValue,
@@ -280,6 +431,39 @@ object SherpaVoiceKey {
         }
         val average = FloatArray(dimension) { i -> (sum[i] / valid.size).toFloat() }
         return normalize(average)
+    }
+
+    private fun normalizeAll(embeddings: List<FloatArray>): List<FloatArray> =
+        embeddings.mapNotNull { normalize(it) }.filter { it.isNotEmpty() }
+
+    private fun pickRepresentative(vectors: List<FloatArray>, max: Int): List<FloatArray> {
+        if (vectors.size <= max) return vectors
+        if (max <= 1) return listOf(vectors[vectors.size / 2])
+        val result = ArrayList<FloatArray>(max)
+        for (i in 0 until max) {
+            val index = (i.toLong() * (vectors.size - 1) / (max - 1)).toInt()
+            result.add(vectors[index])
+        }
+        return result
+    }
+
+    private fun combineWeightedCentroids(
+        a: FloatArray,
+        weightA: Float,
+        b: FloatArray,
+        weightB: Float
+    ): FloatArray? {
+        if (a.isEmpty() || b.isEmpty() || a.size != b.size) return normalize(b)
+        val sum = FloatArray(a.size) { i -> a[i] * weightA + b[i] * weightB }
+        return normalize(sum)
+    }
+
+    private fun encodeEmbeddings(vectors: List<FloatArray>): JSONArray {
+        val array = JSONArray()
+        for (vector in vectors) {
+            array.put(encodeVector(vector))
+        }
+        return array
     }
 
     private fun encodeVector(vector: FloatArray): JSONArray {

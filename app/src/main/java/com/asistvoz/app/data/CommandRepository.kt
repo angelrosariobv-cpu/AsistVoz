@@ -13,6 +13,7 @@ object CommandRepository {
     private const val PREFS_NAME = "asistvoz_commands"
     private const val KEY_COMMANDS = "commands_json"
     private const val KEY_INITIALIZED = "initialized"
+    private const val KEY_WAKE_LOCKSCREEN_SEEDED = "wake_lockscreen_seeded_v1"
 
     private val lock = Any()
 
@@ -23,10 +24,28 @@ object CommandRepository {
             prefs.edit()
                 .putString(KEY_COMMANDS, serialize(defaults))
                 .putBoolean(KEY_INITIALIZED, true)
+                .putBoolean(KEY_WAKE_LOCKSCREEN_SEEDED, true)
                 .commit()
             return defaults
         }
-        parseCommands(prefs.getString(KEY_COMMANDS, null))
+        val stored = parseCommands(prefs.getString(KEY_COMMANDS, null))
+        if (prefs.getBoolean(KEY_WAKE_LOCKSCREEN_SEEDED, false)) return stored
+        val alreadyPresent = stored.any { command ->
+            command.action == ActionType.WAKE_AND_OPEN_LOCKSCREEN ||
+                command.phrases.any { phrase ->
+                    phrase == "despierta" || phrase == "pantalla" || phrase == "abrir pantalla"
+                }
+        }
+        val updated = if (alreadyPresent) {
+            stored
+        } else {
+            stored + wakeAndOpenLockscreenCommand()
+        }
+        prefs.edit()
+            .putString(KEY_COMMANDS, serialize(updated))
+            .putBoolean(KEY_WAKE_LOCKSCREEN_SEEDED, true)
+            .commit()
+        updated
     }
 
     fun saveCommands(
@@ -77,7 +96,15 @@ object CommandRepository {
             phrases = listOf("apagate", "apaga"),
             action = ActionType.LINTERNA_OFF,
             value = ""
-        )
+        ),
+        wakeAndOpenLockscreenCommand()
+    )
+
+    private fun wakeAndOpenLockscreenCommand(): VoiceCommand = VoiceCommand(
+        id = "6f1c1a2e-5b1e-4a0e-9d0a-000000000003",
+        phrases = listOf("despierta", "pantalla", "abrir pantalla"),
+        action = ActionType.WAKE_AND_OPEN_LOCKSCREEN,
+        value = ""
     )
 
     private fun serialize(commands: List<VoiceCommand>): String {

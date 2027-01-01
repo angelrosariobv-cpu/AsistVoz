@@ -34,6 +34,19 @@ enum class ActionType(val title: String, val description: String) {
 
     // Sistema y pantalla
     ENCENDER_PANTALLA("Encender pantalla", "Despierta la pantalla con un wake lock temporal de 3 s"),
+    WAKE_AND_OPEN_LOCKSCREEN(
+        "Encender y mostrar desbloqueo",
+        "Enciende la pantalla y desliza hacia arriba el bloqueo para mostrar PIN/patrón/huella " +
+            "(no introduce contraseñas; requiere accesibilidad)"
+    ),
+    KEEP_SCREEN_ON(
+        "Mantener pantalla encendida",
+        "Mantiene la pantalla encendida con un WakeLock dedicado (máx. 30 min; se libera al detener la escucha)"
+    ),
+    ALLOW_SCREEN_OFF(
+        "Permitir apagar pantalla",
+        "Libera el bloqueo de pantalla encendida y devuelve el tiempo normal de suspensión"
+    ),
     BLOQUEAR_PANTALLA("Bloquear pantalla", "Bloquea la pantalla (requiere accesibilidad)"),
     MENU_APAGADO("Menú de apagado", "Abre el menú de energía para apagar o reiniciar"),
     CAPTURA_PANTALLA("Captura de pantalla", "Toma una captura de pantalla (requiere accesibilidad)"),

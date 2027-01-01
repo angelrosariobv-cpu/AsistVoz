@@ -134,11 +134,12 @@ jobs:
           files: AsistVoz-Universal.apk
           fail_on_unmatched_files: true
           body: |
-            **AsistVoz Universal 1.0.0 (versionCode 1000000)** — app independiente y universal basada en AsistVoz v1.0.35.
+            **AsistVoz Universal ${{ steps.version.outputs.name }} (versionCode ${{ steps.version.outputs.code }})** — app independiente y universal basada en AsistVoz v1.0.39.
 
             **Nota de seguridad:** AsistVoz Universal es una app personal de código abierto, firmada para actualizaciones directas mediante APK; **no está publicada en Google Play**. Descarga el APK solo desde este repositorio oficial.
 
             - `applicationId = com.asistvoz.universal`: se instala al lado de la app personal sin sobrescribirla ni tocar sus releases.
             - Actualizador automático desactivado en esta variante para no instalar encima las versiones personales v1.0.x.
             - Dos túneles Sherpa-ONNX + Vosk, palabra de activación configurable, código de país para WhatsApp, onboarding inicial y selector de color neón con icono dinámico.
+            - Novedades sincronizadas desde AsistVoz v1.0.39: evaluación Sherpa asíncrona y RMS adaptativo, importación de audios MP3/WhatsApp para perfil maestro de voz, desbloqueo por voz y control de pantalla fija (`KEEP_SCREEN_ON` / `ALLOW_SCREEN_OFF`).
             - APK firmado para `arm64-v8a` (Android 8.0+).

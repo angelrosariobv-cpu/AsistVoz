@@ -42,6 +42,33 @@ class AudioRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
 
     fun size(): Int = synchronized(lock) { count }
 
+    /**
+     * Descarta el audio más antiguo y conserva solo las últimas [requested]
+     * muestras. Se usa tras un rechazo del portero para no arrastrar ruido o
+     * voces ajenas hacia el pre-buffer de Vosk.
+     */
+    fun retainLast(requested: Int) {
+        synchronized(lock) {
+            val keep = requested.coerceIn(0, count)
+            if (keep == 0) {
+                writeIndex = 0
+                count = 0
+                return
+            }
+            if (keep >= count) return
+            val temp = ShortArray(keep)
+            val start = (writeIndex - keep + capacity) % capacity
+            for (i in 0 until keep) {
+                temp[i] = buffer[(start + i) % capacity]
+            }
+            for (i in 0 until keep) {
+                buffer[i] = temp[i]
+            }
+            writeIndex = keep % capacity
+            count = keep
+        }
+    }
+
     fun clear() {
         synchronized(lock) {
             writeIndex = 0
@@ -53,5 +80,6 @@ class AudioRingBuffer(val capacity: Int = DEFAULT_CAPACITY) {
         const val DEFAULT_CAPACITY = 40_000 // 2,5 s a 16 kHz
         const val TWO_SECONDS = 32_000 // 2,0 s a 16 kHz
         const val PREFILL_1_5S = 24_000 // 1,5 s a 16 kHz
+        const val PREFILL_SAFETY_800MS = 12_800 // 0,8 s de margen tras un rechazo
     }
 }
